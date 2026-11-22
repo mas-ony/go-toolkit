@@ -100,8 +100,8 @@
 // reaches a statement by one route:
 //
 //	table name         TableSpec.Name, through database.Qualify
-//	written columns    TableSpec.Key, Writable, Updatable, Stamps and
-//	                   Patchable
+//	written columns    TableSpec.Key, Writable, Updatable, Stamps,
+//	                   Patchable and PatchStamps
 //	SELECT list        TableSpec.Cols, through database.SelectClause
 //	ORDER BY           TableSpec.SortCols, through database.SortClause
 //	search columns     TableSpec.SearchCols, as database.LikePredicate
@@ -121,6 +121,30 @@
 // name in one of them is quoted there, with database.QuoteIdent, which
 // needs the dialect selected first, so such a spec is built after
 // database.SetDialect rather than as a package-level value.
+//
+// # Testing a repository's own filters
+//
+// A repository's Read is two steps: the Query its filters build, and
+// Fetch, which runs it. Kept apart, the first is tested with no database
+// at all, since SQL and Args return what a Query holds: the text, with
+// its :name placeholders, and the values bound to them. A repository
+// built over a nil *sqlx.DB builds its statements as any other does,
+// because nothing is sent before Fetch.
+//
+//	func (r *unitRepository) query(opt UnitReadOption) *crud.Query {
+//		q, filter := r.Begin(opt.ReadOption)
+//		if filter {
+//			crud.AndEq(q, "u.jenis_id", "jenis_id", opt.JenisID)
+//		}
+//		return q
+//	}
+//
+//	q := r.query(UnitReadOption{JenisID: new(3)})
+//	// q.SQL() ends in "\n  AND (u.jenis_id = :jenis_id)",
+//	// and q.Args() is map[string]any{"jenis_id": 3}.
+//
+// What that leaves out is what Fetch adds, the ORDER BY, the page and
+// the engine's placeholders, which BaseRepo's own tests hold in place.
 //
 // # Process-wide state
 //
@@ -177,8 +201,8 @@
 //
 // What only it can show is that each engine accepts the statements as
 // written, a reserved column name included, that a stamp left NULL takes
-// the server's clock, and that RequireOneRow counts the rows an UPDATE
-// matched under ClientFoundRows and the rows it changed without it. Its
-// tables are created and dropped by the tests, so the DSNs must point at
-// a scratch database.
+// the server's clock, a patch's as well, and that RequireOneRow counts
+// the rows an UPDATE matched under ClientFoundRows and the rows it
+// changed without it. Its tables are created and dropped by the tests,
+// so the DSNs must point at a scratch database.
 package crud

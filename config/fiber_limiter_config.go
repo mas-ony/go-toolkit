@@ -196,11 +196,9 @@ import (
 // keyed on client IP shares this section's counters. A KeyGenerator returning
 // a prefixed key belongs in the same change as the Storage.
 type LimiterConfig struct {
-	// Embedded as a POINTER, so both the wrapper and the embedded struct can
-	// be nil independently — hence the two-part nil check in Validate.
-	// Embedding also promotes the fields (c.Max, not
-	// c.LimiterConfig.Config.Max), which is why a nil embedded pointer panics
-	// on field access rather than at the method call.
+	// Embedded as a POINTER, which promotes the fields (c.Max, not
+	// c.LimiterConfig.Config.Max) and lets the embedded struct be nil apart
+	// from the wrapper; see the package documentation.
 	*limiter.Config
 
 	// Strategy is the RAW fiber.limiter.strategy value, retained rather than
@@ -639,12 +637,8 @@ func (c *LimiterConfig) Validate() error {
 // Printing a value copy (%v on LimiterConfig, not &LimiterConfig) bypasses it
 // and dumps the struct fields directly.
 //
-// The nil check is TWO-PART, mirroring Validate's. A logger's own guard, such
-// as zerolog's `if val == nil` before it calls a Stringer, compares an
-// INTERFACE with nil, which neither a typed nil pointer nor a wrapper around
-// a nil embedded pointer satisfies. Without the second half, the half-built
-// one would panic inside the startup log line instead of rendering a
-// placeholder.
+// The nil check is TWO-PART, mirroring Validate's; see the package
+// documentation.
 //
 // Strategy is printed with %q, so a stray space in a rejected value shows in
 // the log exactly as it does in the error.

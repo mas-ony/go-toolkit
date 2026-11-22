@@ -52,11 +52,9 @@ import (
 // not caught. Far less likely than a panic in a handler, and recover could not
 // have logged it anyway.
 type RecoverConfig struct {
-	// Embedded as a POINTER, so both the wrapper and the embedded struct can
-	// be nil independently — hence the two-part nil check in Validate.
-	// Embedding also promotes the fields (c.EnableStackTrace, not
-	// c.RecoverConfig.Config.EnableStackTrace), which is why a nil embedded
-	// pointer panics on field access rather than at the method call.
+	// Embedded as a POINTER, which promotes the fields (c.EnableStackTrace,
+	// not c.RecoverConfig.Config.EnableStackTrace) and lets the embedded
+	// struct be nil apart from the wrapper; see the package documentation.
 	*fiberrecover.Config
 }
 
@@ -197,12 +195,8 @@ func (c *RecoverConfig) Validate() error {
 // Printing a value copy (%v on RecoverConfig, not &RecoverConfig) bypasses it
 // and dumps the struct fields directly.
 //
-// The nil check is TWO-PART, mirroring Validate's. A logger's own guard, such
-// as zerolog's `if val == nil` before it calls a Stringer, compares an
-// INTERFACE with nil, which neither a typed nil pointer nor a wrapper around
-// a nil embedded pointer satisfies. Without the second half, the half-built
-// one would panic inside the startup log line instead of rendering a
-// placeholder.
+// The nil check is TWO-PART, mirroring Validate's; see the package
+// documentation.
 func (c *RecoverConfig) String() string {
 	if c == nil {
 		return nilLabel("RecoverConfig")

@@ -1,6 +1,6 @@
 // Package request parses route parameters and query strings into the
-// shapes a service layer takes: ids, dates, paging, sorting, column
-// selection and optional filters.
+// shapes a service layer takes: ids and codes, dates, paging, sorting,
+// column selection and optional filters.
 //
 // Every helper takes a fiber.Ctx and returns a plain Go value. Nothing is
 // cached, nothing is stored, and no helper depends on another, so a handler
@@ -18,16 +18,16 @@
 //
 // # Bad input is not an error
 //
-// Every helper but ID, QueryID, Date and DateBound corrects or ignores
-// what it cannot use — an unknown sort column, a non-numeric entry in an
-// id list, a page size above the ceiling, a DatePtr bound in the wrong
-// shape — and the request goes on.
+// Every helper but ID, QueryID, Key, Date and DateBound corrects or
+// ignores what it cannot use — an unknown sort column, a non-numeric
+// entry in an id list, a page size above the ceiling, a DatePtr bound in
+// the wrong shape — and the request goes on.
 //
 // Only a parameter that names the row to act on is worth a 400, because
 // nothing can stand in for it. A filter that cannot be parsed has an
 // obvious substitute, which is not to filter; a page size that cannot be
-// parsed has a default. An id does not, nor does a date that keys a row:
-// guessing either would act on the wrong row.
+// parsed has a default. An id does not, nor does a code or a date that
+// keys a row: guessing any of them would act on the wrong row.
 //
 // The cost is that a typo never shows. ?cols=nonsense drops every name and
 // the client receives more columns than it asked for rather than an error.
@@ -42,9 +42,9 @@
 //
 // # Nothing here writes a response
 //
-// ID, QueryID, Date and DateBound return a *fiber.Error, as Bounds.Err
-// does, the caller returns it unchanged, and the application's error
-// handler renders one body from it.
+// ID, QueryID, Key, Date and DateBound return a *fiber.Error, as
+// Bounds.Err does, the caller returns it unchanged, and the
+// application's error handler renders one body from it.
 //
 // Writing the response here instead does not work, and the way it fails is
 // quiet. Fiber's JSON returns nil whenever encoding succeeds, so
@@ -61,9 +61,9 @@
 // captured by a goroutine, cached, or queued for a retry — would otherwise
 // read whatever the next request put there.
 //
-// So Cols, Sort, StringPtr, Date and DatePtr clone, and DateBound and
-// Bounds return what StringPtr cloned. IDs and IntPtr do not need to:
-// they return integers, which are copies already. BoolPtr returns a
+// So Cols, Sort, StringPtr, Key, Date and DatePtr clone, and DateBound
+// and Bounds return what StringPtr cloned. IDs and IntPtr do not need
+// to: they return integers, which are copies already. BoolPtr returns a
 // pointer to a fresh local.
 //
 // This is the rule most likely to be broken by a helper added later, and

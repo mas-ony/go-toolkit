@@ -3,14 +3,18 @@ package rest
 // Tests for base.go, and the fixture every test file of this package
 // shares: a fakeService, a CRUD over it whose caller is the user the
 // X-User header names, and an app serving that CRUD under /r, and a read
-// by name through Fetch under /n, with server.ErrorHandler installed, so
-// every status and message a test asserts is what a client receives.
+// by name through Fetch under /n; and a cardService keyed by a code, and
+// an app serving a CRUDOf over it under /c beside a Table that only
+// reads under /l. Both apps have server.ErrorHandler installed, so every
+// status and message a test asserts is what a client receives.
 
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http/httptest"
 	"slices"
@@ -20,6 +24,7 @@ import (
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/mas-ony/go-toolkit/crud"
+	"github.com/mas-ony/go-toolkit/database"
 	"github.com/mas-ony/go-toolkit/internal/testutil"
 	"github.com/mas-ony/go-toolkit/internal/testutil/fibertest"
 	"github.com/mas-ony/go-toolkit/request"
@@ -53,6 +58,29 @@ type rowBatch struct {
 	Items  []rowRequest `json:"items"`
 }
 
+// card is a row of a fake table keyed by a code the client chooses, and
+// the body of its POST and PUT.
+type card struct {
+	Code *string `json:"code"`
+	Name *string `json:"name"`
+}
+
+// cardService is a crud.ServiceOf over cards, keyed by their code. A
+// create under a code already stored fails as a repository's would, with
+// the duplicate key database.Rejected wraps; a write to a code no card
+// carries fails with sql.ErrNoRows. written and removed record what
+// Update and Delete were handed.
+type cardService struct {
+	rows    map[string]*card
+	written *card
+	removed string
+}
+
+// errTaken is the error cardService's Create answers a code already
+// stored with, the server's message naming the key as MySQL's does.
+var errTaken = fmt.Errorf("card.Create: %w: Duplicate entry for key "+
+	"'card.PRIMARY'", database.ErrDuplicate)
+
 // fakeService is a crud.Service over rows. Each method fails with its
 // error field when that is set, and records that it ran and what it was
 // given.
@@ -76,7 +104,10 @@ type result struct {
 	Data    json.RawMessage `json:"data"`
 }
 
-var _ crud.Service[row, rowOption] = (*fakeService)(nil)
+var (
+	_ crud.Service[row, rowOption]            = (*fakeService)(nil)
+	_ crud.ServiceOf[card, string, rowOption] = (*cardService)(nil)
+)
 
 // send sends one request to app as the user named, "" for none, with
 // body as written, and decodes the envelope it gets back.
@@ -191,6 +222,94 @@ func newApp(h *CRUD[row, *row, rowOption], svc *fakeService) *fiber.App {
 	app.Put("/r/:id", h.Put)
 	app.Delete("/r/:id", h.Delete)
 	return app
+}
+
+// serveCard returns a cardService holding card A1, and an app serving a
+// CRUDOf over it under /c, its cards named by the code request.Key reads,
+// and a Table over a fakeService under /l built without remove, with its
+// DELETE mounted all the same. The CRUDOf's decode requires a code on
+// POST only, since on PUT the route names the card.
+func serveCard() (*cardService, *fiber.App) {
+	svc := &cardService{rows: map[string]*card{
+		"A1": {Code: new("A1"), Name: new("first")},
+	}}
+	b := NewBase(zerolog.Nop(), "card", "card")
+	filter := func(c fiber.Ctx, lo crud.ListOption) (rowOption, error) {
+		return rowOption{ListOption: lo}, nil
+	}
+	decode := func(c fiber.Ctx, create bool) (*card, error) {
+		var m card
+		if err := b.Bind(c, &m); err != nil {
+			return nil, err
+		}
+		if create {
+			if err := Required(m.Code, "code"); err != nil {
+				return nil, err
+			}
+		}
+		return &m, nil
+	}
+	h := NewCRUDOf(b, Param("code", request.Key), svc, filter, decode,
+		func(m *card, code string) { m.Code = &code })
+
+	rows := &fakeService{rows: map[int]*row{}}
+	lookup := NewTable(NewBase(zerolog.Nop(), "row", "row"), rows.Read,
+		nil, filter)
+
+	app := fiber.New(fiber.Config{
+		ErrorHandler: server.ErrorHandler(zerolog.Nop(), "request_id"),
+	})
+	app.Post("/c", h.Post)
+	app.Get("/c", h.Get)
+	app.Get("/c/:code", h.GetByID)
+	app.Put("/c/:code", h.Put)
+	app.Delete("/c/:code", h.Delete)
+	app.Get("/l", lookup.Get)
+	app.Delete("/l/:id", lookup.Delete)
+	return svc, app
+}
+
+func (s *cardService) Create(_ context.Context, c *card) (*card, error) {
+	if _, taken := s.rows[*c.Code]; taken {
+		return nil, errTaken
+	}
+	s.rows[*c.Code] = c
+	return c, nil
+}
+
+func (s *cardService) Read(
+	_ context.Context,
+	_ rowOption,
+) ([]card, int, error) {
+	var items []card
+	for _, c := range s.rows {
+		items = append(items, *c)
+	}
+	return items, len(items), nil
+}
+
+func (s *cardService) ReadByID(
+	_ context.Context,
+	code string,
+) (*card, error) {
+	return s.rows[code], nil
+}
+
+func (s *cardService) Update(_ context.Context, c *card) error {
+	if _, ok := s.rows[*c.Code]; !ok {
+		return sql.ErrNoRows
+	}
+	s.rows[*c.Code], s.written = c, c
+	return nil
+}
+
+func (s *cardService) Delete(_ context.Context, code string) error {
+	if _, ok := s.rows[code]; !ok {
+		return sql.ErrNoRows
+	}
+	delete(s.rows, code)
+	s.removed = code
+	return nil
 }
 
 // called reports whether the method name ran.
@@ -317,6 +436,31 @@ func TestFetch(t *testing.T) {
 	svc.readByIDErr = errors.New("down")
 	expect(t, send(t, app, "4", "GET", "/n/seven", ""),
 		500, "failed to fetch row")
+}
+
+// A key the table already holds answers 409 "<entity> already exists",
+// and is logged once at warn level with the server's message, which
+// names the key and does not reach the client.
+func TestADuplicateKeyAnswers409(t *testing.T) {
+	var buf bytes.Buffer
+	svc := &fakeService{
+		rows: map[int]*row{},
+		createErr: fmt.Errorf("row.Create: %w: Duplicate entry for key "+
+			"'uq_row_name'", database.ErrDuplicate),
+	}
+	app := newApp(newHandler(zerolog.New(&buf), svc), svc)
+
+	res := send(t, app, "4", "POST", "/r", `{"name":"a"}`)
+	expect(t, res, 409, "row already exists")
+	if strings.Contains(res.raw, "uq_row_name") {
+		t.Errorf("the server's message reached the client: %s", res.raw)
+	}
+	lines := testutil.LogLines(t, buf.Bytes())
+	if len(lines) != 1 || lines[0]["level"] != "warn" ||
+		lines[0]["message"] != "row already exists" ||
+		!strings.Contains(fmt.Sprint(lines[0]["error"]), "uq_row_name") {
+		t.Errorf("409 log: %s", buf.Bytes())
+	}
 }
 
 // A 500 is logged once at error level with its cause, and a refusal at

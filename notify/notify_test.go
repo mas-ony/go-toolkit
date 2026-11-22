@@ -5,7 +5,6 @@ package notify
 
 import (
 	"context"
-	"encoding/json"
 	"testing"
 	"time"
 
@@ -90,10 +89,10 @@ func TestRunRecovers(t *testing.T) {
 			})
 		<-done
 
-		var line map[string]any
+		var lines []map[string]any
 		deadline := time.Now().Add(5 * time.Second)
 		for {
-			if err := json.Unmarshal([]byte(buf.String()), &line); err == nil {
+			if lines = testutil.LogLines(t, buf.Bytes()); len(lines) > 0 {
 				break
 			}
 			if time.Now().After(deadline) {
@@ -101,6 +100,7 @@ func TestRunRecovers(t *testing.T) {
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
+		line := testutil.Only(t, "log lines", lines)
 		stack, _ := line["stack"].(string)
 		if line["level"] != "error" || line["panic"] != "boom" ||
 			line["entity"] != "surat_masuk" || stack == "" ||

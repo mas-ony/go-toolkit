@@ -9,72 +9,126 @@ import (
 	"github.com/mas-ony/go-toolkit/response"
 )
 
-// Table serves the two endpoints every id-keyed table has: GET on the
-// collection, one page of the rows the query string selects, and DELETE
-// /:id. T is the row and O the read option of its service.
-type Table[T, O any] struct {
+// TableOf serves the two endpoints every table has, whatever its key:
+// GET on the collection, one page of the rows the query string selects,
+// and DELETE on one row. T is the row, K the Go type of its key and O
+// the read option of its service. A table keyed by an id is a Table.
+type TableOf[T any, K comparable, O any] struct {
 	Base
 
-	// Guard, when set, runs before PUT and DELETE touch the row id, and
-	// returns the error to answer with when the caller may not;
-	// RequireOwner builds one.
-	Guard func(c fiber.Ctx, id int) error
+	// Guard, when set, runs before PUT and DELETE touch the row key
+	// names, and returns the error to answer with when the caller may
+	// not; RequireOwner builds one.
+	Guard func(c fiber.Ctx, key K) error
 
-	// read and remove are the service's Read and Delete.
+	// key reads the key of the row a route names; see NewTableOf.
+	key func(c fiber.Ctx) (K, error)
+	// read and remove are the service's Read and Delete. remove is nil
+	// for a table the API only reads.
 	read   func(ctx context.Context, opt O) ([]T, int, error)
-	remove func(ctx context.Context, id int) error
-	// filter builds the read option of GET; see NewTable.
+	remove func(ctx context.Context, key K) error
+	// filter builds the read option of GET; see NewTableOf.
 	filter func(c fiber.Ctx, lo crud.ListOption) (O, error)
 }
 
-// idParam is the route parameter /:id names a row by. Delete and CRUD's
-// Put read it through guarded, and CRUD's GetByID reads it directly, so
-// every endpoint that addresses one row reads the same parameter.
+// Table is the TableOf of a table keyed by an int, whose route names a
+// row as /:id.
+type Table[T, O any] = TableOf[T, int, O]
+
+// idParam is the route parameter /:id names a row by, the one NewTable
+// and NewCRUD read with request.ID, so every endpoint of a Table and a
+// CRUD that addresses one row reads the same parameter.
 const idParam = "id"
 
-// NewTable returns a Table over the service methods read and remove.
-// filter builds the read option of GET from the query string, around the
-// page and limit already parsed into lo, and returns the error to answer
-// with for a query it refuses.
+// Param returns a reader of the route parameter param, which parses it
+// with parse, as NewTableOf and NewCRUDOf take one: request.ID for an
+// id, request.Key for a code, request.Date for a date.
+//
+//	key := rest.Param("kode", request.Key)
+func Param[K any](
+	param string,
+	parse func(c fiber.Ctx, param string) (K, error),
+) func(c fiber.Ctx) (K, error) {
+	return func(c fiber.Ctx) (K, error) { return parse(c, param) }
+}
+
+// NewTableOf returns a TableOf over the service methods read and remove,
+// whose rows a route names by the parameter key reads, and which Param
+// builds. filter builds the read option of GET from the query string,
+// around the page and limit already parsed into lo, and returns the
+// error to answer with for a query it refuses.
+//
+// remove is nil for a table the API only reads, such as a lookup, whose
+// routes then mount no DELETE. Delete answers 405 should one be mounted
+// all the same.
+func NewTableOf[T any, K comparable, O any](
+	b Base,
+	key func(c fiber.Ctx) (K, error),
+	read func(ctx context.Context, opt O) ([]T, int, error),
+	remove func(ctx context.Context, key K) error,
+	filter func(c fiber.Ctx, lo crud.ListOption) (O, error),
+) *TableOf[T, K, O] {
+	return &TableOf[T, K, O]{
+		Base:   b,
+		key:    key,
+		read:   read,
+		remove: remove,
+		filter: filter,
+	}
+}
+
+// NewTable returns a Table over the service methods read and remove: a
+// NewTableOf whose rows a route names as /:id, read with request.ID.
+// remove is nil for a table the API only reads, as it is there.
 func NewTable[T, O any](
 	b Base,
 	read func(ctx context.Context, opt O) ([]T, int, error),
 	remove func(ctx context.Context, id int) error,
 	filter func(c fiber.Ctx, lo crud.ListOption) (O, error),
 ) *Table[T, O] {
-	return &Table[T, O]{Base: b, read: read, remove: remove, filter: filter}
+	return NewTableOf(b, Param(idParam, request.ID), read, remove, filter)
 }
 
-// guarded reads the id of the row a write to /:id names and runs Check
-// on it, and returns the id once the caller may write it, or the error to
-// answer with: request.ID's 400 or the Guard's refusal. Delete and CRUD's
-// Put open with it, so both hold the Guard to one order, before the row
-// is touched and before a body is read.
-func (h *Table[T, O]) guarded(c fiber.Ctx) (int, error) {
-	id, err := request.ID(c, idParam)
+// Key reads the key of the row the route names, as Delete and CRUDOf's
+// GetByID and Put read it, and returns it, or the 400 to answer with
+// when the parameter is not one. An endpoint of a handler's own that
+// addresses one row reads its key here, so that it reads the parameter
+// the promoted ones read, in the same way.
+func (h *TableOf[T, K, O]) Key(c fiber.Ctx) (K, error) {
+	return h.key(c)
+}
+
+// guarded reads the key of the row a write names and runs Check on it,
+// and returns the key once the caller may write that row, or the error
+// to answer with: the key's 400 or the Guard's refusal. Delete and
+// CRUDOf's Put open with it, so both hold the Guard to one order, before
+// the row is touched and before a body is read.
+func (h *TableOf[T, K, O]) guarded(c fiber.Ctx) (K, error) {
+	var zero K
+	key, err := h.Key(c)
 	if err != nil {
-		return 0, err
+		return zero, err
 	}
-	if err := h.Check(c, id); err != nil {
-		return 0, err
+	if err := h.Check(c, key); err != nil {
+		return zero, err
 	}
-	return id, nil
+	return key, nil
 }
 
-// Check runs the Guard, when there is one, on the row id, and returns
-// what it returns. Delete and CRUD's Put call it through guarded, and a
-// write a handler serves itself calls it directly.
-func (h *Table[T, O]) Check(c fiber.Ctx, id int) error {
+// Check runs the Guard, when there is one, on the row key names, and
+// returns what it returns. Delete and CRUDOf's Put call it through
+// guarded, and a write a handler serves itself calls it directly.
+func (h *TableOf[T, K, O]) Check(c fiber.Ctx, key K) error {
 	if h.Guard == nil {
 		return nil
 	}
-	return h.Guard(c, id)
+	return h.Guard(c, key)
 }
 
 // Get handles GET on the collection: one page of the rows filter
 // selects, as a response.Paginated. page and limit are read as
 // request.Page reads them; the rest of the query string is filter's.
-func (h *Table[T, O]) Get(c fiber.Ctx) error {
+func (h *TableOf[T, K, O]) Get(c fiber.Ctx) error {
 	page, limit := request.Page(c)
 	lo := crud.ListOption{Page: page, Limit: limit}
 	opt, err := h.filter(c, lo)
@@ -84,14 +138,19 @@ func (h *Table[T, O]) Get(c fiber.Ctx) error {
 	return List(c, h.Base, h.read, opt, lo)
 }
 
-// Delete handles DELETE /:id once the Guard admits the caller, and
-// answers 200 "deleted".
-func (h *Table[T, O]) Delete(c fiber.Ctx) error {
-	id, err := h.guarded(c)
+// Delete handles DELETE on one row once the Guard admits the caller,
+// and answers 200 "deleted". A table built without remove answers 405
+// before it reads the key or runs the Guard, since no caller could be
+// admitted to what it does not serve.
+func (h *TableOf[T, K, O]) Delete(c fiber.Ctx) error {
+	if h.remove == nil {
+		return fiber.ErrMethodNotAllowed
+	}
+	key, err := h.guarded(c)
 	if err != nil {
 		return err
 	}
-	if err := h.remove(c.Context(), id); err != nil {
+	if err := h.remove(c.Context(), key); err != nil {
 		return h.Fail(c, err, "delete")
 	}
 	return Reply(c, fiber.StatusOK, "deleted", nil)

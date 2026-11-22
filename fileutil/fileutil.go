@@ -560,16 +560,19 @@ func MaxNameLabel() string {
 // SafeName reduces a supplied filename to a single path element that is safe
 // to join onto an upload directory.
 //
-// filepath.Base strips any directory prefix:
+// basename.Last strips any directory prefix, cutting at a slash or a
+// backslash on every platform:
 //
-//	"../../etc/passwd" → "passwd"   (traversal attempt)
-//	"/etc/passwd"      → "passwd"   (absolute path)
-//	"scan.pdf"         → "scan.pdf" (normal case, unchanged)
+//	"../../etc/passwd"       → "passwd"   (traversal attempt)
+//	"/etc/passwd"            → "passwd"   (absolute path)
+//	`C:\Users\budi\scan.pdf` → "scan.pdf" (Windows path, on any platform)
+//	"scan.pdf"               → "scan.pdf" (normal case, unchanged)
 //
-// Base never returns an empty string, but it does pass through three values
-// that must not be used as filenames, and all three fold onto FallbackName,
-// as does the "" the trim below can leave. basename.NamesNoFile is that
-// list, the one xlsx also refuses a hyperlink target by:
+// filepath.Base, which Last cuts with, passes through three values that
+// must not be used as filenames. Last answers "" for all three, as it does
+// for the "" its trim can leave, and every "" folds onto FallbackName.
+// basename.NamesNoFile is that list, the one xlsx also refuses a hyperlink
+// target by:
 //
 //   - "."  — returned for empty input.
 //   - ".." — returned unchanged. filepath.Join would then clean "<dir>/.."
@@ -581,8 +584,8 @@ func MaxNameLabel() string {
 //
 // # Control characters
 //
-// ASCII control bytes are dropped before Base runs, and so is utf8.RuneError.
-// Base does not remove them ("a\nb.pdf" has no path separator, so it survives
+// ASCII control bytes are dropped before Last runs, and so is utf8.RuneError.
+// Last does not remove them ("a\nb.pdf" has no path separator, so it survives
 // intact) and the name goes on to be interpolated into a Content-Disposition
 // header by a download handler, which typically strips only the double quote.
 // A CR or LF there is a response splitting attempt.
@@ -603,12 +606,13 @@ func MaxNameLabel() string {
 // looked up forever after under another. The order is what holds that:
 // dropping control bytes must come FIRST, or a dropped byte uncovers
 // whitespace a later pass would trim ("\x00 scan.pdf"), and the trim must
-// come AFTER Base, or it misses what Base uncovers ("dir/ scan.pdf").
+// come AFTER the cut, or it misses what the cut uncovers ("dir/ scan.pdf").
+// Last makes the second two in that order.
 //
-// So: drop control bytes, take the base, and trim last. What comes back has
-// no separators to expose and no edge whitespace to strip, so running it
-// again is a no-op, which is the property Path and Write depend on and the
-// one to pin over a hostile corpus of names.
+// So: drop control bytes, cut at the last separator, and trim last. What
+// comes back has no separators to expose and no edge whitespace to strip,
+// so running it again is a no-op, which is the property Path and Write
+// depend on and the one to pin over a hostile corpus of names.
 //
 // # Dropping rather than substituting, and why RuneError goes too
 //
@@ -641,8 +645,7 @@ func SafeName(name string) string {
 		return r
 	}, name)
 
-	name = strings.TrimSpace(filepath.Base(name))
-	if basename.NamesNoFile(name) {
+	if name = basename.Last(name); name == "" {
 		return FallbackName
 	}
 	return name

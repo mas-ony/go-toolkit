@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/mas-ony/go-toolkit/config"
+	"github.com/mas-ony/go-toolkit/internal/testutil"
 	"github.com/rs/zerolog"
 )
 
@@ -65,17 +66,6 @@ func subtestName(env string) string {
 		return "empty"
 	}
 	return env
-}
-
-// splitLines returns the lines of s that hold anything but white space.
-func splitLines(s string) []string {
-	var out []string
-	for _, line := range strings.Split(s, "\n") {
-		if strings.TrimSpace(line) != "" {
-			out = append(out, line)
-		}
-	}
-	return out
 }
 
 // emit runs f against a logger built for env and returns what it wrote.
@@ -191,15 +181,12 @@ func TestNonDevelopmentEmitsStructuredJSON(t *testing.T) {
 				l.Info().Str("service", "billing").Msg("started")
 			})
 
-			line := strings.TrimSpace(out)
-			if line == "" {
+			if strings.TrimSpace(out) == "" {
 				t.Fatal("no output; info entries must be emitted everywhere")
 			}
 
-			var entry map[string]any
-			if err := json.Unmarshal([]byte(line), &entry); err != nil {
-				t.Fatalf("output is not valid JSON (%v):\n%s", err, line)
-			}
+			entry := testutil.Only(t, "log lines",
+				testutil.LogLines(t, []byte(out)))
 			if got := entry["level"]; got != "info" {
 				t.Errorf("level: got %v, want \"info\"", got)
 			}
@@ -382,7 +369,7 @@ func TestChildLoggerInheritsLevelAndWriter(t *testing.T) {
 		child.Info().Msg("emitted")
 	})
 
-	lines := splitLines(out)
+	lines := testutil.LogLines(t, []byte(out))
 	if len(lines) != 1 {
 		t.Fatalf(
 			"got %d lines, want 1 (debug must be suppressed):\n%s",
@@ -390,10 +377,7 @@ func TestChildLoggerInheritsLevelAndWriter(t *testing.T) {
 			out)
 	}
 
-	var entry map[string]any
-	if err := json.Unmarshal([]byte(lines[0]), &entry); err != nil {
-		t.Fatalf("output is not valid JSON: %v", err)
-	}
+	entry := lines[0]
 	if entry["service"] != "billing" {
 		t.Errorf("service tag missing from the child's output: %v", entry)
 	}
@@ -416,11 +400,7 @@ func TestChildIsIndependentOfItsParent(t *testing.T) {
 		parent.Info().Msg("from the parent")
 	})
 
-	var entry map[string]any
-	line := strings.TrimSpace(out)
-	if err := json.Unmarshal([]byte(line), &entry); err != nil {
-		t.Fatalf("output is not valid JSON: %v\n%s", err, out)
-	}
+	entry := testutil.Only(t, "log lines", testutil.LogLines(t, []byte(out)))
 	if _, ok := entry["service"]; ok {
 		t.Errorf("the child's tag leaked onto the parent: %v", entry)
 	}

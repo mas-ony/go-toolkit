@@ -404,10 +404,12 @@ fiber:
   # the looser of the two lets the handler refuse an oversized file with
   # a message naming the limit, instead of Fiber's generic 413.
   #
-  # That floor fits multipart uploads only. A file sent as base64 inside
-  # a JSON body is a third larger than the file itself, so a 20 MiB file
-  # needs about 27 MiB here, plus the JSON around it. Nothing checks
-  # that: a service with such a route sizes this by hand.
+  # That floor fits one multipart file per request. A route taking
+  # several files in one body needs room for all of them, since a body
+  # over the limit is refused whole. A file sent as base64 inside a JSON
+  # body is a third larger than the file itself, so a 20 MiB file needs
+  # about 27 MiB here, plus the JSON around it. Nothing checks either:
+  # a service with such a route sizes this by hand.
   #
   # fileutil.MaxFileBytes is set in code, not here. It keeps fileutil's
   # default of 20 MiB unless main assigns another value before

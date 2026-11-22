@@ -1,13 +1,13 @@
 package request
 
 // Tests for request.go, each driven through a real Fiber router so the
-// values under test are the ones a handler receives: ID, QueryID and Date
-// and the one 400 they return, the junk-skipping in IDs, the paging
-// defaults and ceiling, Sort and Cols, the answers of each pointer helper,
-// DateBound and the 400 it gives where DatePtr reads nil, the
-// first-failure rule of Bounds, and the cloning of every string that
-// leaves the package. Buffer reuse across requests needs a real listener
-// and is in request_integration_test.go.
+// values under test are the ones a handler receives: ID, QueryID, Key
+// and Date and the one 400 they return, the junk-skipping in IDs, the
+// paging defaults and ceiling, Sort and Cols, the answers of each
+// pointer helper, DateBound and the 400 it gives where DatePtr reads
+// nil, the first-failure rule of Bounds, and the cloning of every string
+// that leaves the package. Buffer reuse across requests needs a real
+// listener and is in request_integration_test.go.
 
 import (
 	"errors"
@@ -124,6 +124,43 @@ func TestDate(t *testing.T) {
 				t.Errorf("%s: day, err = %q, %v", target, got, err)
 			}
 		})
+	}
+}
+
+// Key reads a route parameter as text with the white space around it
+// trimmed, and answers a missing one, or one that is only white space,
+// with the 400 ID gives. The white space is sent escaped, so it reaches
+// the route only through an app that unescapes the path.
+func TestKey(t *testing.T) {
+	app := fiber.New(fiber.Config{UnescapePath: true})
+	var got string
+	var err error
+	route := func(c fiber.Ctx) error {
+		got, err = Key(c, "code")
+		return c.SendString("ok")
+	}
+	app.Get("/cards", route)
+	app.Get("/cards/:code", route)
+
+	for target, want := range map[string]string{
+		"/cards/1.3.01.02":     "1.3.01.02",
+		"/cards/%20A-17%20%20": "A-17",
+	} {
+		fibertest.Send(t, app,
+			httptest.NewRequest(http.MethodGet, target, nil))
+		if got != want || err != nil {
+			t.Errorf("%s: key, err = %q, %v; want %q", target, got,
+				err, want)
+		}
+	}
+	for _, target := range []string{"/cards", "/cards/%20%20"} {
+		fibertest.Send(t, app,
+			httptest.NewRequest(http.MethodGet, target, nil))
+		code, msg := badRequest(err)
+		if got != "" || code != fiber.StatusBadRequest ||
+			msg != "invalid code" {
+			t.Errorf("%s: key, err = %q, %v", target, got, err)
+		}
 	}
 }
 
@@ -453,7 +490,7 @@ func TestQueryValuesAreCloned(t *testing.T) {
 }
 
 // A route parameter points into the same buffer as a query value, so Date
-// copies what it returns as well.
+// and Key copy what they return as well.
 func TestRouteValuesAreCloned(t *testing.T) {
 	probe(t, "/days/2026-01-02", func(c fiber.Ctx) {
 		got, err := Date(c, "day")
@@ -463,6 +500,16 @@ func TestRouteValuesAreCloned(t *testing.T) {
 		}
 		if unsafe.StringData(got) == unsafe.StringData(c.Params("day")) {
 			t.Error("Date kept the request buffer")
+		}
+	})
+	probe(t, "/items/A-17", func(c fiber.Ctx) {
+		got, err := Key(c, "id")
+		if err != nil {
+			t.Errorf("Key: %v", err)
+			return
+		}
+		if unsafe.StringData(got) == unsafe.StringData(c.Params("id")) {
+			t.Error("Key kept the request buffer")
 		}
 	})
 }

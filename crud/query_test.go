@@ -7,6 +7,8 @@ package crud
 import (
 	"reflect"
 	"testing"
+
+	"github.com/mas-ony/go-toolkit/internal/testutil/sqltest"
 )
 
 // wantQuery fails t unless q holds exactly sql and args.
@@ -91,4 +93,54 @@ func TestPrepend(t *testing.T) {
 		t.Errorf("prefix = %q, want %q", q.prefix, "A\nB\n")
 	}
 	wantQuery(t, q, "SELECT t.id\nFROM t\nWHERE (1=1)", map[string]any{})
+}
+
+// SQL returns the statement with its prefix, and Args the values bound
+// to it, as a copy that can be changed without changing the Query.
+func TestSQLAndArgs(t *testing.T) {
+	q := NewSelect("t.id", "t").Prepend("WITH w AS (SELECT 1 AS n)")
+	AndEq(q, "t.a", "a", new(1))
+
+	want := "WITH w AS (SELECT 1 AS n)\nSELECT t.id\nFROM t" +
+		"\nWHERE (1=1)\n  AND (t.a = :a)"
+	if got := q.SQL(); got != want {
+		t.Errorf("SQL:\ngot  %q\nwant %q", got, want)
+	}
+	args := q.Args()
+	if !reflect.DeepEqual(args, map[string]any{"a": 1}) {
+		t.Errorf("Args = %#v, want a: 1", args)
+	}
+	args["a"], args["b"] = 2, 3
+	if !reflect.DeepEqual(q.args, map[string]any{"a": 1}) {
+		t.Errorf("changing what Args returned changed the Query: %#v",
+			q.args)
+	}
+}
+
+// A repository's own filters are read off the Query its Read builds,
+// with no driver to receive it: a repository over no database builds its
+// statements as any other does, since nothing is sent before Fetch.
+func TestAReadsFiltersWithoutADriver(t *testing.T) {
+	r := newItemRepo(nil)
+	from := "SELECT " + sqltest.Selected("i.id", "i.code", "i.title") +
+		"\nFROM item AS i\nWHERE (1=1)"
+
+	q := r.query(itemReadOption{Code: new("A-1")})
+	if got, want := q.SQL(), from+"\n  AND (i.code = :code)"; got != want {
+		t.Errorf("filtered:\ngot  %q\nwant %q", got, want)
+	}
+	if got := q.Args(); !reflect.DeepEqual(got,
+		map[string]any{"code": "A-1"}) {
+		t.Errorf("filtered: Args = %#v, want code: A-1", got)
+	}
+
+	// A lookup by key leaves the table's own filters out.
+	q = r.query(itemReadOption{ReadOption: ReadOption[int]{ID: new(7)},
+		Code: new("A-1")})
+	if got, want := q.SQL(), from+"\n  AND (i.id = :id)"; got != want {
+		t.Errorf("lookup:\ngot  %q\nwant %q", got, want)
+	}
+	if got := q.Args(); !reflect.DeepEqual(got, map[string]any{"id": 7}) {
+		t.Errorf("lookup: Args = %#v, want id: 7", got)
+	}
 }

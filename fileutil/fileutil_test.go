@@ -165,6 +165,9 @@ func TestSafeName(t *testing.T) {
 		{"absolute path", "/etc/passwd", "passwd"},
 		{"nested path", "a/b/c/scan.pdf", "scan.pdf"},
 		{"trailing separator", "dir/", "dir"},
+		{"windows path", `C:\Users\budi\scan.pdf`, "scan.pdf"},
+		{"backslash traversal", `..\..\boot.ini`, "boot.ini"},
+		{"backslash only", `\`, FallbackName},
 		{"empty input", "", FallbackName},
 		{"whitespace only", "   ", FallbackName},
 		{"single dot", ".", FallbackName},
@@ -233,8 +236,7 @@ func TestSafeNameInvariants(t *testing.T) {
 					"SafeName(%q) = %q, which is not usable as a filename",
 					in, got)
 			}
-			if strings.ContainsRune(got, filepath.Separator) ||
-				strings.ContainsRune(got, '/') {
+			if strings.ContainsAny(got, `/\`) {
 				t.Errorf(
 					"SafeName(%q) = %q, which still holds a path separator",
 					in, got)

@@ -141,7 +141,11 @@
 // parse however close its spelling, and fails loudly naming the cell,
 // which is why that is documented rather than patched: adding a language
 // means its names in the table and the same check against the two
-// already there.
+// already there. The name may stand between spaces or between two
+// dashes, as in 02-Jan-2026, the form SIPD writes and Excel's
+// dd-mmm-yyyy displays, and may end in a full stop, as in 2 Jan. 2026.
+// A dash is read so only around a name, which no reading takes for a
+// day; around a number it is a numeric date's, read day-first as above.
 //
 // # Hyperlinks resolve against the workbook, not the process
 //

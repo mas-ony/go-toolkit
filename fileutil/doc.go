@@ -68,10 +68,11 @@
 // # Names are sanitised, never trusted
 //
 // SafeName reduces any supplied name to a single path element: control
-// bytes dropped, directory prefix stripped, edge whitespace trimmed, and
-// the handful of results that are not usable filenames folded onto
-// FallbackName. It is idempotent, which Path and Write both depend on —
-// a file stored under one spelling and looked up under another is lost.
+// bytes dropped, directory prefix stripped at a slash or a backslash,
+// edge whitespace trimmed, and the handful of results that are not usable
+// filenames folded onto FallbackName. It is idempotent, which Path and
+// Write both depend on — a file stored under one spelling and looked up
+// under another is lost.
 //
 // The threat is not only traversal. A filename reaches a
 // Content-Disposition header, and a multipart filename can carry an RFC

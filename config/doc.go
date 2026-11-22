@@ -127,6 +127,22 @@
 // worth knowing: fmt only finds it on a *T. Printing a value copy bypasses
 // it and dumps the fields directly, secrets included.
 //
+// # Seven sections embed a Config of Fiber's own
+//
+// fiber, listen, session, zerolog, requestid, recover and limiter each
+// wrap the Config of what they configure, embedded as a pointer. Embedding
+// promotes the fields, so c.Max reads the limiter's own field, and it lets
+// the wrapper and the embedded struct each be nil: a nil embedded pointer
+// panics on field access rather than at the method call.
+//
+// So the Validate and the String of each check both pointers, and String
+// needs the second check as much as Validate does. A logger's own guard,
+// such as zerolog's `if val == nil` before it calls a Stringer, compares
+// an INTERFACE with nil, which neither a typed nil pointer nor a wrapper
+// around a nil embedded pointer satisfies. Without the second check, a
+// half-built section would panic inside the startup log line instead of
+// rendering a placeholder.
+//
 // # The middleware order the fiber sections assume
 //
 // Four sections configure the middleware every request passes through —

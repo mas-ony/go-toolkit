@@ -608,6 +608,44 @@ func TestDateReadsIndonesianMonths(t *testing.T) {
 	}
 }
 
+// A month name may stand between two dashes, as SIPD writes a date, and
+// may end in a full stop, in either language and any letter case. A
+// dash around a number is still a numeric date's, read day-first, and
+// ISO still reads as ISO. A dashed date with a part missing, a dash too
+// many, white space beside a dash, a two-digit year or the month first
+// is refused, and so is a full stop anywhere but at the end of the name.
+func TestDateReadsDashedAndAbbreviatedMonthNames(t *testing.T) {
+	for in, want := range map[string]string{
+		"02-Jan-2026":    "2026-01-02",
+		"2-Januari-2026": "2026-01-02",
+		"17-agu-2025":    "2025-08-17",
+		"5-OCT-2026":     "2026-10-05",
+		"30-Nop.-2026":   "2026-11-30",
+		"2 Jan. 2026":    "2026-01-02",
+		"14 Des. 2026":   "2026-12-14",
+		"9 Sep. 2026":    "2026-09-09",
+		"02-01-2026":     "2026-01-02",
+		"2026-01-02":     "2026-01-02",
+	} {
+		got, err := Date(in, false)
+		if err != nil || got == nil || got.Format("2006-01-02") != want {
+			t.Errorf("Date(%q) = %v, %v; want %s", in, got, err, want)
+		}
+	}
+	for _, in := range []string{
+		"02-Jan-", "-Jan-2026", "02--Jan-2026", "-02-Jan-2026",
+		"02 - Jan - 2026", "02-Jan 2026", "02-Jan-26", "Jan-02-2026",
+		"02-Jan.2026", "2 Jan.. 2026", "2 .Jan 2026", "31-Feb-2026",
+		"02-Smarch-2026",
+	} {
+		got, err := Date(in, false)
+		if err == nil || !strings.Contains(err.Error(), in) {
+			t.Errorf("Date(%q) = %v, %v; want an error quoting it",
+				in, got, err)
+		}
+	}
+}
+
 // One table serves both languages only because they never disagree: no
 // spelling in it names one month in Indonesian and another in English.
 // Each entry is offered to time.Parse as English, and wherever English

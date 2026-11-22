@@ -10,7 +10,6 @@ package config
 
 import (
 	"bytes"
-	"encoding/json"
 	"net/http/httptest"
 	"slices"
 	"testing"
@@ -18,6 +17,7 @@ import (
 	fiberzerolog "github.com/gofiber/contrib/v3/zerolog"
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/middleware/requestid"
+	"github.com/mas-ony/go-toolkit/internal/testutil"
 	"github.com/mas-ony/go-toolkit/internal/testutil/fibertest"
 	"github.com/rs/zerolog"
 	"github.com/spf13/viper"
@@ -156,11 +156,8 @@ func TestZerologRequestIDFieldMatchesTheMiddleware(t *testing.T) {
 
 		fibertest.Send(t, app, httptest.NewRequest(fiber.MethodGet, "/", nil))
 
-		var line map[string]any
-		if err := json.Unmarshal(buf.Bytes(), &line); err != nil {
-			t.Fatalf("snake=%t: the log line is not JSON: %v\n%s", snake,
-				err, buf.String())
-		}
+		line := testutil.Only(t, "log lines",
+			testutil.LogLines(t, buf.Bytes()))
 		key := z.RequestIDField()
 		if id, _ := line[key].(string); id == "" {
 			t.Errorf("snake=%t: no %q field in the middleware's line:\n%s",

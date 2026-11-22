@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/mas-ony/go-toolkit/config"
+	"github.com/mas-ony/go-toolkit/internal/basename"
 	"github.com/mas-ony/go-toolkit/internal/logfield"
 	"github.com/mas-ony/go-toolkit/internal/upstream"
 	"github.com/rs/zerolog"
@@ -73,8 +74,9 @@ type Service struct {
 	log     zerolog.Logger
 }
 
-// defaultFileName is what a document with a blank name is sent as. The
-// Bot API needs a name to treat a part of the request as a file at all.
+// defaultFileName is what a document is sent as when basename.Last leaves
+// nothing of its name. The Bot API needs a name to treat a part of the
+// request as a file at all.
 const defaultFileName = "document"
 
 // formType is the content type of a text message's request.
@@ -396,9 +398,10 @@ func (s *Service) SendText(ctx context.Context, chatID, text string) error {
 //
 // data is the raw file. filename is shown to the recipient as the
 // document's name and should carry its extension ("report.pdf"), which is
-// also how Telegram decides how to show it. A blank one is sent as
-// "document" rather than as a nameless part, which the API would not take
-// for a file.
+// also how Telegram decides how to show it. Only its last path element is
+// sent, as basename.Last cuts it, and one that is blank or names no file
+// is sent as "document" rather than as a nameless part, which the API
+// would not take for a file.
 //
 // The size of data is not checked. The hosted API takes up to 50 MB and a
 // Bot API server of your own takes more, so the refusal is the API's to
@@ -427,7 +430,7 @@ func (s *Service) SendDocument(
 		return err
 	}
 
-	name := strings.TrimSpace(filename)
+	name := basename.Last(filename)
 	if name == "" {
 		name = defaultFileName
 	}

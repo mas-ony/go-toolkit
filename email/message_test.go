@@ -434,7 +434,8 @@ func TestAttachmentType(t *testing.T) {
 }
 
 // attachmentName keeps only the last path element, shortens an over-long
-// name with its extension kept, and names an empty one attachment.
+// name with its extension kept, and names one that is empty or names no
+// file attachment.
 func TestAttachmentName(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct{ in, want string }{
@@ -443,7 +444,9 @@ func TestAttachmentName(t *testing.T) {
 		{`C:\Laporan\q3.pdf`, "q3.pdf"},
 		{"  spasi.pdf  ", "spasi.pdf"},
 		{"", "attachment"},
-		{"reports/", "attachment"},
+		{"reports/", "reports"},
+		{"..", "attachment"},
+		{`laporan\..`, "attachment"},
 		{"rusak\xffnama.pdf", "rusak\uFFFDnama.pdf"},
 	} {
 		if got := attachmentName(c.in); got != c.want {

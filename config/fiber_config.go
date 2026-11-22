@@ -98,16 +98,15 @@ import (
 	"github.com/gofiber/fiber/v3"
 	"github.com/mas-ony/go-toolkit/internal/upstream"
 	"github.com/spf13/viper"
+	"golang.org/x/net/http/httpguts"
 )
 
 // FiberConfig wraps fiber.Config so it participates in the standard
 // Validate/String lifecycle used by all other sub-configs.
 type FiberConfig struct {
-	// Embedded as a POINTER, so both the wrapper and the embedded struct can
-	// be nil independently — hence the two-part nil check in Validate.
-	// Embedding also promotes the fields (c.AppName, not
-	// c.FiberConfig.AppName), which is why a nil embedded pointer panics on
-	// field access rather than at the method call.
+	// Embedded as a POINTER, which promotes the fields (c.AppName, not
+	// c.FiberConfig.AppName) and lets the embedded struct be nil apart from
+	// the wrapper; see the package documentation.
 	*fiber.Config
 }
 
@@ -727,10 +726,11 @@ func (c *FiberConfig) Validate() error {
 	}
 
 	// A method is an RFC 9110 token, the same grammar as a header name, so
-	// isHTTPFieldName answers for both. An entry that is not one — "GET,POST"
-	// or "GET POST" from a YAML sequence, where splitList never splits, or an
-	// empty string — can never match a request, and the first route
-	// registered for the method it was meant to hold panics at startup.
+	// httpguts.ValidHeaderFieldName answers for both. An entry that is not
+	// one — "GET,POST" or "GET POST" from a YAML sequence, where splitList
+	// never splits, or an empty string — can never match a request, and the
+	// first route registered for the method it was meant to hold panics at
+	// startup.
 	//
 	// A token that is not upper-case fails the same way by another route.
 	// Fiber upper-cases the method of every route before looking it up in
@@ -740,7 +740,7 @@ func (c *FiberConfig) Validate() error {
 	for i, m := range c.RequestMethods {
 		want := upstream.NormaliseMethod(m)
 		switch {
-		case !isHTTPFieldName(m):
+		case !httpguts.ValidHeaderFieldName(m):
 			errs = append(errs, fmt.Errorf("fiber.request_methods[%d] is not "+
 				"a method name (got %q): a method is a single token — "+
 				"letters, digits, and %s — so write one per entry, and a "+
@@ -780,12 +780,8 @@ func (c *FiberConfig) Validate() error {
 // Printing a value copy (%v on FiberConfig, not &FiberConfig) bypasses it and
 // dumps the struct fields directly.
 //
-// The nil check is TWO-PART, mirroring Validate's. A logger's own guard, such
-// as zerolog's `if val == nil` before it calls a Stringer, compares an
-// INTERFACE with nil, which neither a typed nil pointer nor a wrapper around
-// a nil embedded pointer satisfies. Without the second half, the half-built
-// one would panic inside the startup log line instead of rendering a
-// placeholder.
+// The nil check is TWO-PART, mirroring Validate's; see the package
+// documentation.
 //
 // RequestMethods prints "(fiber.DefaultMethods)" when empty rather than
 // "[]", because an empty list is the setting that allows every default

@@ -148,8 +148,9 @@ func RequireOneRow(res sql.Result) error {
 // LogErrors. NewBaseRepo panics when spec describes its key or its
 // written columns inconsistently: KeyOf must be set exactly when Writable
 // lists the key, a generated key needs K int, Patchable must leave the
-// key out, and Stamps must leave out the key and every column Writable
-// and Updatable list.
+// key out, Stamps must leave out the key and every column Writable and
+// Updatable list, and PatchStamps must list only stamps, none of them
+// Patchable.
 func NewBaseRepo[T any, K comparable, R any](
 	db *sqlx.DB,
 	spec *TableSpec[T, K],
@@ -184,7 +185,8 @@ func (b BaseRepo[T, K, R]) joinAs(kind, table, alias, on string) string {
 // updateQuery is the UPDATE that Update and Patch send: each of cols set
 // from the named parameter of its own name, then each of stamps as
 // TableSpec.Stamps describes, on the row whose key equals where, which is
-// a named parameter or a ? the caller binds.
+// a named parameter or a ? the caller binds. Update hands it
+// spec.Stamps, and Patch spec.PatchStamps.
 func (b BaseRepo[T, K, R]) updateQuery(
 	cols, stamps []string,
 	where string,
@@ -409,34 +411,34 @@ func (b BaseRepo[T, K, R]) Fetch(
 
 	order := database.SortClause(
 		opt.Sort, b.spec.SortCols, b.spec.DefaultSort)
+	list := q.prefix + query + order
 
-	if opt.Page > 0 && opt.Limit > 0 {
+	// A page is counted before PageClause binds its offset and limit, so
+	// the count runs on the filters alone; both modes then fetch alike.
+	paged := opt.Page > 0 && opt.Limit > 0
+	var total int
+	if paged {
 		if q.prefix != "" {
 			return ReadResult[T]{}, b.Wrap("Read",
 				errors.New("cannot paginate a prefixed query"))
 		}
-		total, err := database.CountQuery(ctx, b.Ext(), query, args)
+		var err error
+		total, err = database.CountQuery(ctx, b.Ext(), query, args)
 		if err != nil {
 			return ReadResult[T]{}, b.Wrap("Read", err)
 		}
-
-		var items []T
-		paged := query + order +
-			database.PageClause(args, opt.Page, opt.Limit)
-		err = database.SelectList(ctx, b.Ext(), paged, args, &items)
-		if err != nil {
-			return ReadResult[T]{}, b.Wrap("Read", err)
-		}
-		return ReadResult[T]{Items: items, Total: total}, nil
+		list += database.PageClause(args, opt.Page, opt.Limit)
 	}
 
 	var items []T
-	err := database.SelectList(ctx, b.Ext(), q.prefix+query+order, args,
-		&items)
+	err := database.SelectList(ctx, b.Ext(), list, args, &items)
 	if err != nil {
 		return ReadResult[T]{}, b.Wrap("Read", err)
 	}
-	return ReadResult[T]{Items: items, Total: len(items)}, nil
+	if !paged {
+		total = len(items)
+	}
+	return ReadResult[T]{Items: items, Total: total}, nil
 }
 
 // Create inserts m and returns the new row's key. The columns written are
@@ -521,14 +523,18 @@ func (b BaseRepo[T, K, R]) Update(ctx context.Context, m *T) error {
 	return RequireOneRow(res)
 }
 
-// Patch writes only the columns named in fields, for the row whose key is
-// key, and returns sql.ErrNoRows when no row matched. An empty map writes
-// nothing. key takes the form Delete takes.
+// Patch writes only the columns named in fields, then spec.PatchStamps
+// from the server's clock, for the row whose key is key, and returns
+// sql.ErrNoRows when no row matched. An empty map writes nothing, a
+// stamp included, since nothing changed. key takes the form Delete
+// takes.
 //
 // Each name is checked against spec.Patchable before any SQL is built,
 // and one outside it is an error; the values and the key are bound as
-// usual. The columns are written in sorted order, so the same fields
-// always build the same statement.
+// usual. A stamp is not Patchable, so fields cannot name one, and each
+// is bound as NULL, which the COALESCE Create and Update write it with
+// turns into the clock. The columns are written in sorted order, so the
+// same fields always build the same statement.
 func (b BaseRepo[T, K, R]) Patch(
 	ctx context.Context,
 	key K,
@@ -539,7 +545,8 @@ func (b BaseRepo[T, K, R]) Patch(
 	}
 
 	cols := slices.Sorted(maps.Keys(fields))
-	args := make(map[string]any, len(cols)+1)
+	stamps := b.spec.PatchStamps
+	args := make(map[string]any, len(cols)+len(stamps)+1)
 	for _, c := range cols {
 		if !slices.Contains(b.spec.Patchable, c) {
 			return b.Wrap("Patch",
@@ -547,9 +554,12 @@ func (b BaseRepo[T, K, R]) Patch(
 		}
 		args[c] = fields[c]
 	}
+	for _, s := range stamps {
+		args[s] = nil
+	}
 	args[b.spec.Key] = key
 
-	query := b.updateQuery(cols, nil, ":"+b.spec.Key)
+	query := b.updateQuery(cols, stamps, ":"+b.spec.Key)
 	res, err := sqlx.NamedExecContext(ctx, b.Ext(), query, args)
 	if err != nil {
 		return b.Wrap("Patch", err)

@@ -1,8 +1,8 @@
 package database
 
 // Tests for refusal.go. The errors are built as each driver builds
-// them, so no server is needed: what Rejected reads is the error's type
-// and number, and both are the driver's own.
+// them, so no server is needed: what Rejected and Duplicate read is the
+// error's type and number, and both are the driver's own.
 
 import (
 	"errors"
@@ -112,5 +112,72 @@ func TestRejectedFindsAWrappedRefusal(t *testing.T) {
 func TestRejectedOfNoError(t *testing.T) {
 	if err := Rejected(nil); err != nil {
 		t.Errorf("answered %v, want nil", err)
+	}
+}
+
+// refusals are one error of each engine for a duplicate key and for one
+// other refusal, and one error that is no refusal at all, each with
+// whether it is a duplicate.
+var refusals = []struct {
+	name      string
+	err       error
+	duplicate bool
+}{
+	{"sqlserver unique index", mssql.Error{Number: 2601,
+		Message: "duplicate"}, true},
+	{"sqlserver unique constraint", mssql.Error{Number: 2627,
+		Message: "duplicate"}, true},
+	{"sqlserver null", mssql.Error{Number: 515,
+		Message: "no NULL"}, false},
+	{"sqlserver deadlock", mssql.Error{Number: 1205,
+		Message: "deadlock"}, false},
+	{"mysql duplicate", &mysql.MySQLError{Number: 1062,
+		Message: "taken"}, true},
+	{"mysql too long", &mysql.MySQLError{Number: 1406,
+		Message: "too long"}, false},
+	{"no engine's", errors.New("connection reset"), false},
+}
+
+// TestRejectedTellsADuplicateFromTheOtherRefusals wraps a duplicate key
+// in ErrDuplicate, which is ErrRejected as well, and every other refusal
+// in ErrRejected alone, so a caller that matches ErrRejected sees each
+// refusal it saw before, and one that matches ErrDuplicate sees only a
+// key already stored.
+func TestRejectedTellsADuplicateFromTheOtherRefusals(t *testing.T) {
+	for _, c := range refusals {
+		got := Rejected(c.err)
+		if errors.Is(got, ErrDuplicate) != c.duplicate {
+			t.Errorf("%s: answered %v; ErrDuplicate: %t, want %t",
+				c.name, got, !c.duplicate, c.duplicate)
+		}
+		if c.duplicate && !errors.Is(got, ErrRejected) {
+			t.Errorf("%s: answered %v, which is not ErrRejected",
+				c.name, got)
+		}
+	}
+	if !errors.Is(ErrDuplicate, ErrRejected) {
+		t.Error("ErrDuplicate does not wrap ErrRejected")
+	}
+}
+
+// TestDuplicate reads a duplicate key from the driver's own error, from
+// one a caller has wrapped, and from one Rejected has wrapped already,
+// and reads no other refusal or error as one, nil included.
+func TestDuplicate(t *testing.T) {
+	for _, c := range refusals {
+		wrapped := fmt.Errorf("item.Create: %w", c.err)
+		for form, err := range map[string]error{
+			"as the driver gave it": c.err,
+			"wrapped":               wrapped,
+			"after Rejected":        Rejected(wrapped),
+		} {
+			if got := Duplicate(err); got != c.duplicate {
+				t.Errorf("%s, %s: Duplicate = %t, want %t",
+					c.name, form, got, c.duplicate)
+			}
+		}
+	}
+	if Duplicate(nil) {
+		t.Error("Duplicate(nil) = true")
 	}
 }

@@ -1,12 +1,15 @@
-// Package basename holds the rule two packages of the toolkit apply to
-// the last element of a path: which results of filepath.Base name no file
-// at all.
+// Package basename holds what the toolkit makes of the last element of a
+// path: Last, which cuts a supplied name down to it, and NamesNoFile, the
+// rule for which results of filepath.Base name no file at all.
 //
-// fileutil folds such a result onto its fallback name before anything is
-// stored under it, and xlsx refuses a hyperlink whose target ends in one.
-// Both ask the same question of the same function's output, so it is
-// answered in one place. Two copies of the list agree only until one of
-// them is edited, and nothing reports the moment they stop.
+// fileutil stores an upload under what Last leaves of its name, and email
+// and telegram send a file under it, each with a fallback name of its own
+// for a name Last leaves nothing of. xlsx refuses a hyperlink whose target
+// ends in no file, and asks NamesNoFile itself, because it keeps the rest
+// of the target and its last element untrimmed. They all ask the same
+// question, so it is answered in one place. Two copies of the answer agree
+// only until one of them is edited, and nothing reports the moment they
+// stop.
 //
 // The package is internal because none of it is a contract with a
 // service. It is the toolkit agreeing with itself, and its API moves

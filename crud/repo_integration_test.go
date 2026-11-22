@@ -19,10 +19,10 @@ package crud
 // What these tests are FOR is what repo_test.go can only assume: that
 // each engine accepts the statements BaseRepo writes, with a table and
 // columns that have to be quoted, that a stamp left NULL takes the
-// server's clock, and that a write reports the rows it matched. MySQL
-// reports the rows it changed unless the connection sets
-// ClientFoundRows, so every connection here sets it, as database.New
-// does, except the one that shows what it is for.
+// server's clock, a patch's included, and that a write reports the rows
+// it matched. MySQL reports the rows it changed unless the connection
+// sets ClientFoundRows, so every connection here sets it, as
+// database.New does, except the one that shows what it is for.
 //
 // The tests create and drop their own tables. Point the DSNs at a scratch
 // database, never at one that holds data.
@@ -457,7 +457,8 @@ func TestIntegrationNaturalKey(t *testing.T) {
 
 // A stamp left NULL is filled from the server's clock, which the NOT NULL
 // column holds Create and Update to, and a stamp the model carries is
-// written as given, on each engine.
+// written as given, on each engine. A patch, which binds NULL for each
+// stamp PatchStamps lists, stamps the row from the clock as well.
 func TestIntegrationStamps(t *testing.T) {
 	dbtest.Each(t, func(t *testing.T, e dbtest.Engine, dsn string) {
 		ctx := context.Background()
@@ -508,6 +509,14 @@ func TestIntegrationStamps(t *testing.T) {
 		}
 		if got := logged(clock); !strings.HasPrefix(got, "2002-03-04") {
 			t.Errorf("updated stamp read back as %q", got)
+		}
+
+		err = r.Patch(ctx, clock, map[string]any{"body": "patched"})
+		if err != nil {
+			t.Fatalf("Patch: %v", err)
+		}
+		if got := logged(clock); strings.HasPrefix(got, "2002-03-04") {
+			t.Errorf("Patch kept the stamp %q", got)
 		}
 	})
 }

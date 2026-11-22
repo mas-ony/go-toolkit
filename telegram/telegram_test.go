@@ -450,8 +450,8 @@ func TestSendDocumentUploadsOneFile(t *testing.T) {
 
 // No caption means no caption field, and a blank name is replaced by one,
 // because a part without a filename is a text field to the API and not a
-// file. A name loses its padding and keeps everything else, quotes and
-// accents included.
+// file. A name loses its directories and its padding and keeps everything
+// else, quotes and accents included.
 func TestDocumentNamesAndCaptions(t *testing.T) {
 	t.Parallel()
 	b := (&bot{}).start(t)
@@ -464,6 +464,9 @@ func TestDocumentNamesAndCaptions(t *testing.T) {
 		{"Laporan Triwulan III.pdf", "Laporan Triwulan III.pdf"},
 		{`a"b.pdf`, `a"b.pdf`},
 		{"rekap-m\u00e8i.pdf", "rekap-m\u00e8i.pdf"},
+		{"laporan/2026/q3.pdf", "q3.pdf"},
+		{`C:\Laporan\q3.pdf`, "q3.pdf"},
+		{"..", "document"},
 	}
 	for _, c := range cases {
 		err := s.SendDocument(t.Context(), "1", []byte("x"), c.in, "")

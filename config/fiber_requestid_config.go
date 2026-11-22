@@ -14,12 +14,12 @@ package config
 import (
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/middleware/requestid"
 	"github.com/mas-ony/go-toolkit/internal/upstream"
 	"github.com/spf13/viper"
+	"golang.org/x/net/http/httpguts"
 )
 
 // RequestIDConfig wraps requestid.Config so it participates in the standard
@@ -53,11 +53,9 @@ import (
 // flipping that key or passing it explicitly; there is no fiber.requestid.*
 // setting for it.
 type RequestIDConfig struct {
-	// Embedded as a POINTER, so both the wrapper and the embedded struct can
-	// be nil independently — hence the two-part nil check in Validate.
-	// Embedding also promotes the fields (c.Header, not
-	// c.RequestIDConfig.Config.Header), which is why a nil embedded pointer
-	// panics on field access rather than at the method call.
+	// Embedded as a POINTER, which promotes the fields (c.Header, not
+	// c.RequestIDConfig.Config.Header) and lets the embedded struct be nil
+	// apart from the wrapper; see the package documentation.
 	*requestid.Config
 }
 
@@ -65,6 +63,11 @@ type RequestIDConfig struct {
 // set, which is what an HTTP field name is allowed to contain — and a method
 // name too, which is why FiberConfig.Validate checks request_methods entries
 // with the same set.
+//
+// It is the set as an error message prints it. The check itself is
+// httpguts.ValidHeaderFieldName, the one net/http applies to a header it
+// writes, and TestTokenSpecialsIsWhatHTTPGutsAccepts holds the two to the
+// same bytes, so a message cannot name a character the check refuses.
 //
 // Checked here because the value is written verbatim into every response
 // header. A name with a space or a colon in it is not a header Fiber will
@@ -92,30 +95,6 @@ const tokenSpecials = "!#$%&'*+-.^_`|~"
 // operator to type this value, which is the only reason the constant is
 // exported rather than inlined.
 const DefaultRequestIDHeader = fiber.HeaderXRequestID
-
-// isHTTPFieldName reports whether s is a valid HTTP field name: a non-empty
-// RFC 9110 token, i.e. letters, digits, and the characters in tokenSpecials.
-// A method name is a token as well, so FiberConfig.Validate asks the same
-// question of each fiber.request_methods entry.
-//
-// Bytes are compared rather than runes because a field name is ASCII by
-// definition — indexing a string yields bytes, and any multi-byte rune fails
-// the check on its first byte, which is the correct answer.
-func isHTTPFieldName(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i := range len(s) {
-		c := s[i]
-		switch {
-		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
-		case strings.IndexByte(tokenSpecials, c) >= 0:
-		default:
-			return false
-		}
-	}
-	return true
-}
 
 // NewRequestIDConfig reads RequestIDConfig fields from the provided Viper
 // instance.
@@ -238,7 +217,7 @@ func (c *RequestIDConfig) Validate() error {
 				"middleware's own fallback, where neither config.yaml "+
 				"nor a startup log line will show it",
 				DefaultRequestIDHeader)))
-	} else if !isHTTPFieldName(c.Header) {
+	} else if !httpguts.ValidHeaderFieldName(c.Header) {
 		errs = append(errs, fmt.Errorf("fiber.requestid.header must be a "+
 			"valid HTTP field name — letters, digits, or any of %s, with no "+
 			"spaces, colons, quotes, or non-ASCII characters (got %q)",
@@ -255,12 +234,8 @@ func (c *RequestIDConfig) Validate() error {
 // Printing a value copy (%v on RequestIDConfig, not &RequestIDConfig) bypasses
 // it and dumps the struct fields directly.
 //
-// The nil check is TWO-PART, mirroring Validate's. A logger's own guard, such
-// as zerolog's `if val == nil` before it calls a Stringer, compares an
-// INTERFACE with nil, which neither a typed nil pointer nor a wrapper around
-// a nil embedded pointer satisfies. Without the second half, the half-built
-// one would panic inside the startup log line instead of rendering a
-// placeholder.
+// The nil check is TWO-PART, mirroring Validate's; see the package
+// documentation.
 //
 // # Generator is DERIVED, not asserted
 //

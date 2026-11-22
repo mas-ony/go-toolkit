@@ -25,7 +25,7 @@
 //     keys are named at startup; a switched-off one is skipped even when
 //     supplied. An absent fiber.auth.mode switches both auth sections
 //     off, as an absent notification.channels switches off every channel.
-//   - database, notification, fiber.auth and fiber.client are optional:
+//   - notification, fiber.auth, database and fiber.client are optional:
 //     each is validated once any of its keys is supplied, by the file or
 //     the environment.
 //   - Every other section is always validated.
@@ -177,9 +177,9 @@ const multipartAllowance = 1 << 20
 // even when nothing supplied it, so a missing key is reported by name
 // instead of running as a zero value.
 var optional = map[string]bool{
-	"database":     true,
 	"notification": true,
 	"auth":         true,
+	"database":     true,
 	"client":       true,
 }
 
@@ -250,7 +250,8 @@ func New(path string) (*Config, error) {
 //
 // Both strings carry weight. The name is what optional and inUse key
 // on, and a notification section's name is its channel's constant,
-// because inUse asks notification.channels about that name. The prefix
+// because inUse asks notification.channels about that name, as an auth
+// section's is the constant of the mode that selects it. The prefix
 // is how config.SuppliedSections routes a key from the file, or an
 // environment variable, back to its section, so a prefix that does not
 // match the section's keys makes a supplied section look absent.
@@ -260,7 +261,6 @@ func New(path string) (*Config, error) {
 func (c *Config) sectionList() []config.Section {
 	return []config.Section{
 		{Name: "app", Prefix: "app", Value: c.App},
-		{Name: "database", Prefix: "database", Value: c.Database},
 		{Name: "notification", Prefix: "notification",
 			Value: c.Notification},
 		{Name: config.ChannelWhatsApp, Prefix: "notification.whatsapp",
@@ -271,8 +271,10 @@ func (c *Config) sectionList() []config.Section {
 			Value: c.Telegram},
 		{Name: "fiber", Prefix: "fiber", Value: c.Fiber},
 		{Name: "auth", Prefix: "fiber.auth", Value: c.Auth},
-		{Name: "jwt", Prefix: "fiber.jwt", Value: c.JWT},
-		{Name: "session", Prefix: "fiber.session", Value: c.Session},
+		{Name: config.AuthModeJWT, Prefix: "fiber.jwt", Value: c.JWT},
+		{Name: config.AuthModeSession, Prefix: "fiber.session",
+			Value: c.Session},
+		{Name: "database", Prefix: "database", Value: c.Database},
 		{Name: "client", Prefix: "fiber.client", Value: c.Client},
 		{Name: "limiter", Prefix: "fiber.limiter", Value: c.Limiter},
 		{Name: "listen", Prefix: "fiber.listen", Value: c.Listen},
@@ -287,11 +289,12 @@ func (c *Config) sectionList() []config.Section {
 // it and, when it does not, the reason for the startup log. A section no
 // key switches is always in use.
 //
-// Each auth section is in use only under its own mode, the branches the
-// service takes when it wires its middleware (config.AuthConfig's
-// IsSession and IsJWT). An absent mode selects neither, and so does an
-// unrecognised one: the auth section reports that itself, and its error
-// is the one to fix before either mechanism can be judged.
+// Each auth section is named by its mode's constant in sectionList and is
+// in use only under that mode, the branches the service takes when it
+// wires its middleware (config.AuthConfig's IsSession and IsJWT). An
+// absent mode selects neither, and so does an unrecognised one: the auth
+// section reports that itself, and its error is the one to fix before
+// either mechanism can be judged.
 //
 // Each notification section is named by its channel's constant in
 // sectionList, so the name is the channel notification.channels is asked
@@ -302,9 +305,9 @@ func (c *Config) inUse(name string) (bool, string) {
 		mode = "fiber.auth.mode is not set"
 	}
 	switch name {
-	case "jwt":
+	case config.AuthModeJWT:
 		return c.Auth.IsJWT(), mode
-	case "session":
+	case config.AuthModeSession:
 		return c.Auth.IsSession(), mode
 	case config.ChannelWhatsApp,
 		config.ChannelEmail,
@@ -364,11 +367,12 @@ func (c *Config) validateCrossSection() []error {
 	// the upload handler's own size check, whose message names the limit,
 	// could never be the one that fires.
 	//
-	// The floor is sized for multipart uploads. A file sent as base64
-	// in a JSON body (fileutil.DecodeBase64File) is a third larger on
-	// the wire than the file itself, which this floor does not cover: a
-	// route taking one would need a higher limit, and nothing here
-	// would check that it was set.
+	// The floor covers one multipart file per request. It does not cover
+	// a route taking several files in one body, which is refused whole
+	// once it passes the limit, nor a file sent as base64 in a JSON body
+	// (fileutil.DecodeBase64File), which is a third larger on the wire.
+	// Such a route needs a higher limit, sized for what it carries, and
+	// nothing here checks that it was set.
 	//
 	// The cap is read as it stands when New runs, which is why a caller
 	// that changes it does so first. A cap of 0 or less means fileutil

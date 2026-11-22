@@ -39,10 +39,11 @@
 // returned before any request is made. Text that is blank is nothing to
 // send, like an empty message on the other channels.
 //
-// A document is the file's bytes and the name the recipient sees. A blank
-// name is sent as "document". The hosted API takes files up to 50 MB. That
-// is not checked here, because a Bot API server of your own takes more, so
-// the refusal for a file that is too large comes back as an *APIError.
+// A document is the file's bytes and the name the recipient sees, its
+// last path element only. A name that is blank or names no file is sent
+// as "document". The hosted API takes files up to 50 MB. That is not
+// checked here, because a Bot API server of your own takes more, so the
+// refusal for a file that is too large comes back as an *APIError.
 //
 // # What a nil error means
 //

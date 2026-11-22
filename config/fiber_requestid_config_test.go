@@ -9,25 +9,29 @@ package config
 import (
 	"strings"
 	"testing"
+
+	"golang.org/x/net/http/httpguts"
 )
 
-// Every RFC 9110 token character is accepted and nothing else is: a space,
-// a colon, a control byte or a non-ASCII rune would each split or end the
-// header line.
-func TestIsHTTPFieldName(t *testing.T) {
+// The messages print tokenSpecials and httpguts does the checking, so the
+// two have to name the same bytes: every byte httpguts accepts in a name
+// is a letter, a digit or in tokenSpecials, and it accepts every one of
+// those. A non-ASCII rune is refused on its first byte, and an empty name,
+// which fiber.request_methods relies on, is refused as well.
+func TestTokenSpecialsIsWhatHTTPGutsAccepts(t *testing.T) {
 	t.Parallel()
-	for _, s := range []string{"X-Request-ID", "X_Trace", "abc123",
-		"!#$%&'*+-.^_`|~"} {
-		if !isHTTPFieldName(s) {
-			t.Errorf("isHTTPFieldName(%q) = false", s)
+	for i := range 256 {
+		c := byte(i)
+		listed := 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' ||
+			'0' <= c && c <= '9' || strings.IndexByte(tokenSpecials, c) >= 0
+		name := string([]byte{c})
+		if got := httpguts.ValidHeaderFieldName(name); got != listed {
+			t.Errorf("byte %#x: httpguts accepts it %t, the message lists "+
+				"it %t", c, got, listed)
 		}
 	}
-	// A space, a colon or a control byte would split or end the header.
-	for _, s := range []string{"", "X Request", "X:ID", "X\r\nID",
-		"(id)", "ü"} {
-		if isHTTPFieldName(s) {
-			t.Errorf("isHTTPFieldName(%q) = true", s)
-		}
+	if httpguts.ValidHeaderFieldName("") {
+		t.Error(`httpguts accepts "" as a field name`)
 	}
 }
 

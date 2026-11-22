@@ -52,11 +52,9 @@ import (
 // ListenConfig wraps fiber.ListenConfig so it participates in the standard
 // Validate/String lifecycle used by all other sub-configs.
 type ListenConfig struct {
-	// Embedded as a POINTER, so both the wrapper and the embedded struct can
-	// be nil independently — hence the two-part nil check in Validate.
-	// Embedding also promotes the fields (c.ShutdownTimeout, not
-	// c.ListenConfig.ShutdownTimeout), which is why a nil embedded pointer
-	// panics on field access rather than at the method call.
+	// Embedded as a POINTER, which promotes the fields (c.ShutdownTimeout, not
+	// c.ListenConfig.ShutdownTimeout) and lets the embedded struct be nil
+	// apart from the wrapper; see the package documentation.
 	*fiber.ListenConfig
 }
 
@@ -100,8 +98,9 @@ const maxUnixSocketFileMode = 0o777
 // drift is a startup error that could have been a working config, not a drain
 // that silently loses requests. That is the right way round for a guess.
 //
-// Pinning the dependency is what keeps it honest; go.mod holds fasthttp at
-// v1.79.0, where this is 5s. Re-read shutdownChildren on every bump.
+// Pinning the dependency is what keeps it honest: go.mod fixes the
+// fasthttp release this number was read from, so re-read
+// shutdownChildren whenever that release changes.
 const defaultPreforkShutdownGracePeriod = 5 * time.Second
 
 // validListenerNetworks is the allowlist checked by ListenConfig.Validate,
@@ -759,12 +758,8 @@ func (c *ListenConfig) Validate() error {
 // Printing a value copy (%v on ListenConfig, not &ListenConfig) bypasses it
 // and dumps the struct fields directly.
 //
-// The nil check is TWO-PART, mirroring Validate's. A logger's own guard, such
-// as zerolog's `if val == nil` before it calls a Stringer, compares an
-// INTERFACE with nil, which neither a typed nil pointer nor a wrapper around
-// a nil embedded pointer satisfies. Without the second half, the half-built
-// one would panic inside the startup log line instead of rendering a
-// placeholder.
+// The nil check is TWO-PART, mirroring Validate's; see the package
+// documentation.
 //
 // UnixSocketFileMode prints in octal (%#o), the notation it is written in.
 func (c *ListenConfig) String() string {

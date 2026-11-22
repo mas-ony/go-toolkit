@@ -58,7 +58,7 @@ type TableSpec[T any, K comparable] struct {
 	// NULL, for a date a client may leave for the server to fill. Each
 	// name is also the db tag its value is bound from. None may be the
 	// key or be listed in Writable or Updatable, which would write it
-	// twice.
+	// twice. Patch writes those PatchStamps lists.
 	Stamps []string
 	// Patchable is the allowlist of columns Patch may write on their
 	// own, without the rest of the row, such as a password that has an
@@ -67,6 +67,14 @@ type TableSpec[T any, K comparable] struct {
 	// refuses any other name before it builds SQL. It must not list Key.
 	// Empty means Patch refuses every column.
 	Patchable []string
+	// PatchStamps are the stamps Patch writes after the columns it is
+	// handed, as Create and Update write them, with nothing bound, so
+	// the server's clock fills each: the column a row keeps the time of
+	// its last change in, which a patch changes as surely as an Update
+	// does. Each must be listed in Stamps, and none in Patchable, which
+	// would let a patch name it and write it twice. Empty means Patch
+	// stamps nothing.
+	PatchStamps []string
 
 	// SearchCols are the qualified columns ReadOption.Search matches,
 	// ORed together. Empty means the repository has no search.
@@ -100,9 +108,9 @@ func columns(names []string) []string {
 
 // values returns what a write sets each of names and then each of stamps
 // to: the named parameter of the column's own name, and for a stamp that
-// parameter or, when it is NULL, the server's clock. Create and Update
-// both take their values from here, so a stamp is written alike by the
-// two, and the grammar is consulted only when there is a stamp.
+// parameter or, when it is NULL, the server's clock. Create, Update and
+// Patch all take their values from here, so a stamp is written alike by
+// the three, and the grammar is consulted only when there is a stamp.
 func values(names, stamps []string) []string {
 	out := make([]string, 0, len(names)+len(stamps))
 	for _, name := range names {
@@ -118,11 +126,12 @@ func values(names, stamps []string) []string {
 // check panics unless the key and the written columns are described
 // consistently: KeyOf is set exactly when Writable lists the key, a
 // generated key is an int, Patchable leaves the key out, since Patch
-// binds the key under its column name beside the patched columns, and
+// binds the key under its column name beside the patched columns,
 // Stamps names neither the key nor a column Writable or Updatable lists,
-// which a statement would then write twice. A mismatch is a wiring
-// mistake, so it stops the program when the repository is constructed
-// rather than failing its first write.
+// which a statement would then write twice, and PatchStamps names only
+// stamps, none of them Patchable, for the same reason. A mismatch is a
+// wiring mistake, so it stops the program when the repository is
+// constructed rather than failing its first write.
 //
 // Every panic names the table the same way, through fail, so a mistake
 // is reported as "crud: <Name>: <what is wrong>" whichever rule it broke.
@@ -144,6 +153,13 @@ func (s *TableSpec[T, K]) check() {
 			slices.Contains(s.Updatable, c) {
 			fail("stamp " + c +
 				" is the key or a column Writable or Updatable lists")
+		}
+	}
+	for _, c := range s.PatchStamps {
+		if !slices.Contains(s.Stamps, c) ||
+			slices.Contains(s.Patchable, c) {
+			fail("patch stamp " + c +
+				" is missing from Stamps or listed in Patchable")
 		}
 	}
 }

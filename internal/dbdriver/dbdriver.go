@@ -84,11 +84,10 @@ func Names() []string { return drivers.words() }
 // and false for a value that is none of the four. Case and surrounding
 // space are ignored, so "True" and " STRICT " resolve.
 //
-//	database.encrypt   sqlserver encrypt=   mysql tls=
-//	disable            disable              false
-//	false              false                preferred
-//	true               true                 true
-//	strict             strict               true
+// The mapping is encryptions, and it is not copied here. The operator's
+// copy, with what each value does on SQL Server, is the Encrypt field of
+// config.DatabaseConfig, and the example config.yaml prints it again; a
+// change to encryptions is a change to both.
 //
 // The vocabulary is SQL Server's because one of the two drivers already
 // spells it that way. Without the translation the mysql driver would be

@@ -62,14 +62,17 @@ const MaxCodeDigits = 18
 //
 // The two spelled-out layouts read a month name in ENGLISH or in
 // INDONESIAN and in no other language. time.Parse matches month names
-// against its own English table, so Date first rewrites an Indonesian name
-// as the English one; see bulan. Any other language's month name does not
-// parse however close its spelling is to one of those two — and a few
-// languages share enough spellings to hide how narrow that is. The rest
-// fail LOUDLY — "is not a recognised date" naming the cell — which is why
-// they are documented rather than guessed at. Adding a language means its
-// names in the table, and a check that none of them names a different
-// month in a language already there.
+// against its own English table, with the parts a space apart, so Date
+// first rewrites the text into that form, an Indonesian name as the
+// English one and dashes as spaces; see spelledOut and bulan. A date
+// whose month is a number keeps its dashes, for ISO and the dashed
+// layouts. Any other language's month name does not parse however close
+// its spelling is to one of those two — and a few languages share enough
+// spellings to hide how narrow that is. The rest fail LOUDLY — "is not a
+// recognised date" naming the cell — which is why they are documented
+// rather than guessed at. Adding a language means its names in the
+// table, and a check that none of them names a different month in a
+// language already there.
 var dateLayouts = []string{
 	time.DateOnly,
 	time.DateTime,
@@ -177,19 +180,36 @@ func indonesianMonths() map[string]time.Month {
 	return months
 }
 
-// englishMonth returns a date written out with an Indonesian month
-// name, "2 Januari 2026", as the same date under the English name
-// time.Parse knows. Text of any other shape is returned as it is.
-func englishMonth(s string) string {
+// spelledOut returns a date written with its month spelled out as the
+// one form the spelled-out layouts read: the day, the month's name and
+// the year, a space apart, an Indonesian name given as the English one
+// time.Parse knows. "2 Januari 2026", "02-Jan-2026" and "2 Jan. 2026"
+// come back as "2 January 2026", "02 January 2026" and "2 January
+// 2026". Text of any other shape is returned as it is.
+//
+// The three parts may stand apart by white space, any amount of it, or
+// by exactly two dashes and nothing else, and the name may end in a full
+// stop, as an abbreviation is written. Only a name between the dashes
+// is read: a number between them is a numeric date, day-first, or ISO,
+// and stays for those layouts, unchanged. A name can be read as no day,
+// so neither order is in question there.
+func spelledOut(s string) string {
 	parts := strings.Fields(s)
+	if len(parts) == 1 {
+		parts = strings.Split(s, "-")
+	}
 	if len(parts) != 3 {
 		return s
 	}
-	month, known := bulan[strings.ToLower(parts[1])]
-	if !known {
+	name := strings.TrimSuffix(parts[1], ".")
+	notLetter := func(r rune) bool { return !unicode.IsLetter(r) }
+	if name == "" || strings.ContainsFunc(name, notLetter) {
 		return s
 	}
-	return parts[0] + " " + month.String() + " " + parts[2]
+	if month, known := bulan[strings.ToLower(name)]; known {
+		name = month.String()
+	}
+	return parts[0] + " " + name + " " + parts[2]
 }
 
 // Trim returns the cell with surrounding whitespace removed and any
@@ -614,8 +634,9 @@ func Day(t time.Time) *datetime.Datetime {
 //     1900-leap-year fiction that makes naive arithmetic wrong by a day.
 //  2. A text date, for cells typed as text or pasted from elsewhere, or
 //     written as text by the program that produced the sheet. A date
-//     spelled out may name its month in English or in Indonesian:
-//     "2 January 2026", "2 Januari 2026".
+//     spelled out may name its month in English or in Indonesian, set
+//     it off by spaces or by dashes, and abbreviate it with a full stop:
+//     "2 January 2026", "2 Januari 2026", "02-Jan-2026", "2 Jan. 2026".
 //
 // date1904 selects the workbook's epoch. It is false for essentially every
 // file produced on Windows; a workbook authored in classic Mac Excel uses
@@ -693,7 +714,7 @@ func Date(s string, date1904 bool) (*datetime.Datetime, error) {
 		return Day(t), nil
 	}
 
-	text := englishMonth(s)
+	text := spelledOut(s)
 	for _, layout := range dateLayouts {
 		if t, err := time.Parse(layout, text); err == nil {
 			return Day(t), nil

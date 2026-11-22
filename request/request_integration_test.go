@@ -246,6 +246,32 @@ func TestIntegrationDatesSurviveBufferReuse(t *testing.T) {
 	})
 }
 
+// Key reads the path and clones what it returns, so a key held past its
+// request keeps the value that request sent.
+func TestIntegrationKeySurvivesBufferReuse(t *testing.T) {
+	var held capture
+
+	app := fiber.New()
+	app.Get("/k/:code", func(c fiber.Ctx) error {
+		code, err := Key(c, "code")
+		if err != nil {
+			return err
+		}
+		held.add(code)
+		return c.SendString("ok")
+	})
+
+	// One distinct key per request, so a value overwritten by a later
+	// request cannot pass for its own.
+	code := func(i int) string { return fmt.Sprintf("K-%04d", i) }
+	h := serve(t, app)
+	for i := 0; i < requests; i++ {
+		h.get(t, "/k/"+code(i))
+	}
+
+	held.check(t, "Key", code)
+}
+
 // The helpers that return integers, or pointers to fresh locals, cannot be
 // corrupted. Pinning that is worth as much as the tests above: it is why
 // they carry no strings.Clone, and why adding one would be noise rather

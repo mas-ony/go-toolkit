@@ -1,13 +1,15 @@
 package rest
 
-// Tests for table.go: GET on the collection and DELETE /:id, over the
-// fixture of base_test.go.
+// Tests for table.go: GET on the collection and DELETE /:id, and the
+// DELETE of a table that only reads, over the fixture of base_test.go.
 
 import (
 	"database/sql"
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/gofiber/fiber/v3"
 )
 
 // GET answers one page, read with the option filter builds around the
@@ -42,4 +44,17 @@ func TestDelete(t *testing.T) {
 	svc.deleteErr = sql.ErrNoRows
 	expect(t, send(t, app, "4", "DELETE", "/r/7", ""),
 		404, "row not found")
+}
+
+// A table built without remove serves GET, and answers a DELETE mounted
+// all the same with the 405 Fiber gives a method no route serves.
+func TestATableThatOnlyReads(t *testing.T) {
+	_, app := serveCard()
+
+	expect(t, send(t, app, "", "GET", "/l", ""), 200, "ok")
+	res := send(t, app, "", "DELETE", "/l/7", "")
+	if res.status != 405 || res.Success ||
+		res.Message != fiber.ErrMethodNotAllowed.Message {
+		t.Errorf("DELETE /l/7: %d %s", res.status, res.raw)
+	}
 }

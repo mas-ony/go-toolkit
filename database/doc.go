@@ -10,7 +10,8 @@
 // respectively the grammar MySQL and SQL Server spell differently, the
 // clause assembly they spell the same, and namespace-qualified table names.
 // refusal.go reads a failed statement's answer: whether the table refused
-// the row, or the database itself failed.
+// the row, a key already stored among the refusals, or the database
+// itself failed.
 //
 // Nothing here names a real table or column. A service writes the
 // repositories, one per table or view, and calls these helpers to build
@@ -92,11 +93,13 @@
 // function. ParseDialect, SetDialect and Configure for the wiring above.
 // SortField, Dialect and the clause helpers named under the two headings
 // below, each of the engine-dependent ones also a method on Dialect.
-// Rejected, which wraps a refused row in ErrRejected. Seven sentinels —
-// ErrNotConfigured, ErrUnsupportedDriver, ErrUnsupportedEncryptMode,
-// ErrInvalidCredential, ErrMalformedDSN, ErrNoIdentityValue and
-// ErrRejected — each documented where it is declared, and each meant to
-// be matched with errors.Is rather than by message text.
+// Rejected, which wraps a refused row in ErrRejected, and Duplicate,
+// which tells a key already stored from the other refusals. Eight
+// sentinels — ErrNotConfigured, ErrUnsupportedDriver,
+// ErrUnsupportedEncryptMode, ErrInvalidCredential, ErrMalformedDSN,
+// ErrNoIdentityValue, ErrRejected and ErrDuplicate — each documented
+// where it is declared, and each meant to be matched with errors.Is
+// rather than by message text.
 //
 // # Configuration arrives as two structs and nothing else
 //
@@ -349,7 +352,7 @@
 // are observable at all. The clause tests assert query TEXT, which is all a
 // string-building helper can be held to offline. The refusal tests build
 // each driver's error value as the driver does, since a number on that
-// value is all Rejected reads.
+// value is all Rejected and Duplicate read.
 //
 // The INTEGRATION suite needs a scratch server for at least one engine and
 // is behind a build tag, so it is opt-in twice over:

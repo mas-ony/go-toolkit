@@ -21,11 +21,19 @@ import (
 // the same way.
 var ErrRejected = errors.New("the table refused the row")
 
+// ErrDuplicate is what Rejected wraps for a row whose key, primary or
+// unique, the table already holds. It wraps ErrRejected in turn, since a
+// key already stored is one of the refusals ErrRejected stands for, so
+// a caller matching ErrRejected matches a duplicate as well, and one
+// that has to tell a duplicate from the other refusals matches this.
+var ErrDuplicate = fmt.Errorf("%w: the key is already stored", ErrRejected)
+
 // Rejected returns err wrapped in ErrRejected, with the server's own
 // message, when err is the answer of either engine to a row the table
-// refused; see ErrRejected for which those are. It returns every other
-// error as it came, and nil for nil, so it can be applied to the result
-// of any statement:
+// refused; see ErrRejected for which those are. A duplicate key is
+// wrapped in ErrDuplicate, which wraps ErrRejected. It returns every
+// other error as it came, and nil for nil, so it can be applied to the
+// result of any statement:
 //
 //	_, err = tx.ExecContext(ctx, query, args...)
 //	return database.Rejected(err)
@@ -43,28 +51,67 @@ func Rejected(err error) error {
 	if err == nil {
 		return nil
 	}
+	if message, kind := refusal(err); kind != nil {
+		return fmt.Errorf("%w: %s", kind, message)
+	}
+	return err
+}
+
+// Duplicate reports whether err is the answer of either engine to a row
+// whose key, primary or unique, the table already holds: the driver's
+// own error, alone or wrapped, as a repository's error wraps it, or one
+// Rejected has already wrapped in ErrDuplicate. nil is not one.
+//
+//	if _, err := repo.Create(ctx, m); database.Duplicate(err) {
+//		return nil, ErrCodeTaken
+//	}
+//
+// It is for a create whose key the client chooses, such as a code or a
+// date, where a key already stored is a mistake in the request rather
+// than a failure of the database. Asking whether the key is free before
+// the insert does not settle it: it costs a round trip and still loses
+// to a concurrent insert, which only the key refuses. Reading the
+// refusal answers both, in the statement that was sent anyway.
+//
+// Rejected and Duplicate read an error through the same table of
+// numbers, so a refusal Duplicate reports is one Rejected wraps in
+// ErrDuplicate.
+func Duplicate(err error) bool {
+	if errors.Is(err, ErrDuplicate) {
+		return true
+	}
+	_, kind := refusal(err)
+	return kind == ErrDuplicate
+}
+
+// refusal returns the server's message and the sentinel a refusal is
+// wrapped in, ErrDuplicate for a key already stored and ErrRejected for
+// the others, when err is either engine's answer to a row the table
+// refused. kind is nil for every other error. Rejected and Duplicate
+// both read err through it, so the two cannot disagree on a number.
+func refusal(err error) (message string, kind error) {
 	var sqlServer mssql.Error
 	if errors.As(err, &sqlServer) {
 		switch sqlServer.Number {
+		case 2601, 2627: // duplicate key: unique index, constraint
+			return sqlServer.Message, ErrDuplicate
 		case 515, // NULL in a NOT NULL column
 			2628, 8152, // value too long
-			8114, 8115, // wrong type, out of range
-			2601, 2627: // duplicate key: unique index, constraint
-			return fmt.Errorf("%w: %s", ErrRejected,
-				sqlServer.Message)
+			8114, 8115: // wrong type, out of range
+			return sqlServer.Message, ErrRejected
 		}
 	}
 	var mySQL *mysql.MySQLError
 	if errors.As(err, &mySQL) {
 		switch mySQL.Number {
+		case 1062: // duplicate key
+			return mySQL.Message, ErrDuplicate
 		case 1048, // NULL in a NOT NULL column
 			1406,       // value too long
 			1366, 1292, // value of the wrong type
-			1264, // value out of range
-			1062: // duplicate key
-			return fmt.Errorf("%w: %s", ErrRejected,
-				mySQL.Message)
+			1264: // value out of range
+			return mySQL.Message, ErrRejected
 		}
 	}
-	return err
+	return "", nil
 }

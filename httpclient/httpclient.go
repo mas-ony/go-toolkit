@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"strings"
 	"time"
@@ -361,10 +362,7 @@ func New(cfg *config.ClientConfig, opt Options) (*Client, error) {
 	// gets a give-up message wrapping no cause at all. Rejecting it
 	// instead would turn a typo into a startup failure for a field
 	// whose meaning at zero is already "do not retry".
-	retries := cfg.Retries
-	if retries < 0 {
-		retries = 0
-	}
+	retries := max(cfg.Retries, 0)
 
 	return &Client{
 		base:    u,
@@ -511,9 +509,7 @@ func (c *Client) URL(path string, query url.Values) string {
 	u.Path = strings.TrimRight(u.Path, "/") + path
 	if len(query) > 0 {
 		merged := u.Query()
-		for k, v := range query {
-			merged[k] = v
-		}
+		maps.Copy(merged, query)
 		u.RawQuery = merged.Encode()
 	}
 	return u.String()

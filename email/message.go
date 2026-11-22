@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/mas-ony/go-toolkit/internal/basename"
 )
 
 // part is one MIME entity: its header and its encoded body.
@@ -235,17 +237,14 @@ func attachmentType(given, name string) (string, map[string]string) {
 
 // attachmentName is the name an attachment is sent under.
 //
-// Only the last path element is kept: a recipient's client drops the
-// rest anyway, and the sender's directory layout is nobody's business.
-// Invalid UTF-8 becomes U+FFFD, a name longer than maxFilename is cut at
-// a character boundary with its extension kept, and an empty name becomes
+// Only the last path element is kept, as basename.Last cuts it: a
+// recipient's client drops the rest anyway, and the sender's directory
+// layout is nobody's business. Invalid UTF-8 becomes U+FFFD, a name longer
+// than maxFilename is cut at a character boundary with its extension kept,
+// and a name Last leaves nothing of, an empty one or "..", becomes
 // "attachment", which clients show better than a part with no name.
 func attachmentName(name string) string {
-	name = validUTF8(name)
-	if i := strings.LastIndexAny(name, `/\`); i >= 0 {
-		name = name[i+1:]
-	}
-	name = strings.TrimSpace(name)
+	name = basename.Last(validUTF8(name))
 	if name == "" {
 		return "attachment"
 	}

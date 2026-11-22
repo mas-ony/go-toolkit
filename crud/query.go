@@ -1,6 +1,7 @@
 package crud
 
 import (
+	"maps"
 	"strings"
 
 	"github.com/mas-ony/go-toolkit/database"
@@ -169,4 +170,23 @@ func (q *Query) One() *Query {
 func (q *Query) And(expr string) *Query {
 	q.sql += "\n  AND (" + expr + ")"
 	return q
+}
+
+// SQL returns the statement as it stands, its prefix included: the text
+// Fetch is handed, before it adds the ORDER BY, the page, or the cap of
+// a lookup. Its placeholders are still the :name ones Bind sets, in no
+// engine's grammar yet.
+//
+// It and Args are for a test of a repository's own filters, which reads
+// what a Read built off the Query rather than off a driver; see the
+// package documentation.
+func (q *Query) SQL() string {
+	return q.prefix + q.sql
+}
+
+// Args returns the values bound so far, keyed by the names their :name
+// placeholders carry. It is a copy, so a test that changes it changes
+// nothing Fetch binds.
+func (q *Query) Args() map[string]any {
+	return maps.Clone(q.args)
 }

@@ -24,7 +24,6 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -206,6 +205,8 @@ var stampedSpec = TableSpec[stamped, int]{
 	DefaultCols: []string{"id", "body", "logged"},
 	Writable:    []string{"body"},
 	Stamps:      []string{"logged"},
+	Patchable:   []string{"body"},
+	PatchStamps: []string{"logged"},
 	DefaultSort: "s.id",
 }
 
@@ -423,16 +424,23 @@ func (r fakeResult) RowsAffected() (int64, error) {
 	return r.affected, nil
 }
 
-// Read applies the option the way a repository's own Read does.
-func (r *itemRepository) Read(
-	ctx context.Context,
-	opt itemReadOption,
-) (ReadResult[item], error) {
+// query builds the statement Read runs, the way a repository's own Read
+// applies its option, apart from Fetch, so that query_test.go can read
+// its filters off the Query it returns.
+func (r *itemRepository) query(opt itemReadOption) *Query {
 	q, filter := r.Begin(opt.ReadOption)
 	if filter {
 		AndEq(q, "i.code", "code", opt.Code)
 	}
-	return r.Fetch(ctx, q, opt.ListOption)
+	return q
+}
+
+// Read runs what query builds for opt.
+func (r *itemRepository) Read(
+	ctx context.Context,
+	opt itemReadOption,
+) (ReadResult[item], error) {
+	return r.Fetch(ctx, r.query(opt), opt.ListOption)
 }
 
 // Create writes spec.Writable and returns the generated key: from
@@ -630,6 +638,40 @@ func TestPatch(t *testing.T) {
 		if n := len(f.Statements()); n != runs {
 			t.Errorf("a refused patch sent a statement")
 		}
+	})
+}
+
+// Patch writes the stamps PatchStamps lists after the columns it is
+// handed, as Create and Update write a stamp, with NULL bound for each so
+// that the server's clock fills it. A stamp cannot be named in fields,
+// since it is not Patchable, and an empty patch stamps nothing.
+func TestPatchStampsFollowThePatchedColumns(t *testing.T) {
+	grammars(t, func(t *testing.T, name string) {
+		f := &fakeDB{affected: 1}
+		r := bareRepo(f.open(t, name), &stampedSpec)
+		ctx := context.Background()
+
+		if err := r.Patch(ctx, 5, nil); err != nil {
+			t.Fatalf("Patch(nil): %v", err)
+		}
+		if err := r.Patch(ctx, 5, map[string]any{"body": "c"}); err != nil {
+			t.Fatalf("Patch: %v", err)
+		}
+		err := r.Patch(ctx, 5, map[string]any{"logged": "2001-02-03"})
+		const refused = `stamped.Patch: column "logged" is not patchable`
+		if err == nil || err.Error() != refused {
+			t.Errorf("patching the stamp: err = %v, want %q",
+				err, refused)
+		}
+		wantStatements(t, f, sqltest.Statement{
+			Query: pick(name,
+				"UPDATE stamped\nSET body = ?,"+
+					"\n    logged = COALESCE(?, NOW())\nWHERE id = ?",
+				"UPDATE stamped\nSET body = @p1,"+
+					"\n    logged = COALESCE(@p2, SYSDATETIME())"+
+					"\nWHERE id = @p3"),
+			Args: []any{"c", nil, int64(5)},
+		})
 	})
 }
 
@@ -1037,10 +1079,7 @@ func TestLogErrors(t *testing.T) {
 		LogErrors(zerolog.New(&buf)))}
 
 	_ = r.Delete(context.Background(), 1)
-	var line map[string]any
-	if err := json.Unmarshal(buf.Bytes(), &line); err != nil {
-		t.Fatalf("log = %q: %v", buf.Bytes(), err)
-	}
+	line := testutil.Only(t, "log lines", testutil.LogLines(t, buf.Bytes()))
 	msg, _ := line["error"].(string)
 	if line["level"] != "error" || line["message"] != "db error" ||
 		line["table"] != "item" || line["method"] != "Delete" ||
@@ -1217,4 +1256,25 @@ func TestNewBaseRepoChecksTheStamps(t *testing.T) {
 		})
 	}
 	bareRepo(nil, &stampedSpec)
+}
+
+// A patch stamp that is not a stamp, or that Patchable lists as well,
+// stops the program at construction: the one is a column Create and
+// Update would never stamp, and the other a patch could name and so
+// write twice. A patch stamp that is a stamp of its own does not.
+func TestNewBaseRepoChecksThePatchStamps(t *testing.T) {
+	for name, spec := range map[string]TableSpec[stamped, int]{
+		"not a stamp": {Name: "s", Key: "id",
+			Writable: []string{"body"}, PatchStamps: []string{"logged"}},
+		"Patchable": {Name: "s", Key: "id",
+			Writable: []string{"body"}, Stamps: []string{"logged"},
+			Patchable: []string{"logged"}, PatchStamps: []string{"logged"}},
+	} {
+		testutil.MustPanic(t, "a patch stamp that is "+name, func() {
+			bareRepo(nil, &spec)
+		})
+	}
+	bareRepo(nil, &TableSpec[stamped, int]{Name: "s", Key: "id",
+		Writable: []string{"body"}, Stamps: []string{"logged"},
+		PatchStamps: []string{"logged"}})
 }

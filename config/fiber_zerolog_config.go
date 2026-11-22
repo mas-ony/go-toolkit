@@ -72,11 +72,9 @@ import (
 //     elsewhere does not change that either: Fiber would then make the one
 //     call instead.
 type ZerologConfig struct {
-	// Embedded as a POINTER, so both the wrapper and the embedded struct can
-	// be nil independently — hence the two-part nil check in Validate.
-	// Embedding also promotes the fields (c.Fields, not
-	// c.ZerologConfig.Config.Fields), which is why a nil embedded pointer
-	// panics on field access rather than at the method call.
+	// Embedded as a POINTER, which promotes the fields (c.Fields, not
+	// c.ZerologConfig.Config.Fields) and lets the embedded struct be nil apart
+	// from the wrapper; see the package documentation.
 	*fiberzerolog.Config
 
 	// levelErrs holds one error per unusable entry in fiber.zerolog.levels,
@@ -345,9 +343,9 @@ func NewZerologConfig(v *viper.Viper) *ZerologConfig {
 			// written to the structured log entry for every HTTP request. The
 			// order here determines the order of keys in the log output.
 			//
-			// Available field names (constants in contrib zerolog v1.1.11 —
-			// unknown names are silently ignored, so a typo produces no field
-			// and no error):
+			// Available field names (constants in gofiber/contrib/v3/zerolog
+			// — unknown names are silently ignored, so a typo produces no
+			// field and no error):
 			//   error         — handler error message (only added when
 			//                   non-nil, and written through zerolog's own
 			//                   Err(), so it is the one field FieldsSnakeCase
@@ -769,12 +767,8 @@ func (c *ZerologConfig) Validate() error {
 // Printing a value copy (%v on ZerologConfig, not &ZerologConfig) bypasses it
 // and dumps the struct fields directly.
 //
-// The nil check is TWO-PART, mirroring Validate's. A logger's own guard, such
-// as zerolog's `if val == nil` before it calls a Stringer, compares an
-// INTERFACE with nil, which neither a typed nil pointer nor a wrapper around
-// a nil embedded pointer satisfies. Without the second half, the half-built
-// one would panic inside the startup log line instead of rendering a
-// placeholder.
+// The nil check is TWO-PART, mirroring Validate's; see the package
+// documentation.
 //
 // Messages and Levels print "(middleware default)" when nil rather than "[]".
 // The distinction is the whole meaning of those two keys — nil inherits

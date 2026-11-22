@@ -50,10 +50,10 @@ var (
 
 // invalid is the one 400 every reader here that can fail answers with, a
 // *fiber.Error whose message is "invalid <param>": ID and QueryID for a
-// number that is not a positive one, Date and DateBound for a value that
-// is not a date. param names the parameter as the route or the query
-// string spells it, so a client learns which one it got wrong and nothing
-// of what it sent.
+// number that is not a positive one, Key for a blank key, Date and
+// DateBound for a value that is not a date. param names the parameter as
+// the route or the query string spells it, so a client learns which one
+// it got wrong and nothing of what it sent.
 func invalid(param string) error {
 	return fiber.NewError(fiber.StatusBadRequest, "invalid "+param)
 }
@@ -162,6 +162,34 @@ func Date(c fiber.Ctx, param string) (string, error) {
 		return "", invalid(param)
 	}
 	return strings.Clone(raw), nil
+}
+
+// Key reads a route parameter, as in /cards/:code, as a text key, a code
+// the row is stored under, with the white space around it trimmed as
+// StringPtr trims a query value:
+//
+//	code, err := Key(c, "code")
+//	if err != nil {
+//		return err
+//	}
+//
+// A missing value, or one that is only white space, yields "" and a
+// *fiber.Error carrying 400 and the parameter's name, the answer ID
+// gives. Nothing else about the text is checked: whether a row is stored
+// under it is for the repository to say, and a key no row carries
+// answers 404 there.
+//
+// The parameter is read as the URL spells it, so a key with a character
+// a URL escapes, such as a space, arrives escaped, as %20, and names no
+// row, unless fiber.unescape_path is set. A slash stays out of reach
+// even then: unescaped, it splits the path, and the route matches no
+// such key.
+func Key(c fiber.Ctx, param string) (string, error) {
+	key := strings.TrimSpace(c.Params(param))
+	if key == "" {
+		return "", invalid(param)
+	}
+	return strings.Clone(key), nil
 }
 
 // Cols reads ?cols= into the column names a repository restricts its
@@ -283,11 +311,9 @@ func IntPtr(c fiber.Ctx, key string) *int {
 func BoolPtr(c fiber.Ctx, key string) *bool {
 	switch strlist.Normalise(c.Query(key)) {
 	case "true", "1", "yes":
-		t := true
-		return &t
+		return new(true)
 	case "false", "0", "no":
-		f := false
-		return &f
+		return new(false)
 	}
 	return nil
 }

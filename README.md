@@ -40,7 +40,7 @@ go get github.com/mas-ony/go-toolkit
 | `ptr`        | Reads an optional value, nil as its zero value     |
 | `request`    | Fiber route and query parameter helpers            |
 | `response`   | The JSON envelope every handler returns            |
-| `rest`       | Fiber handlers over a `crud.Service`               |
+| `rest`       | Fiber handlers over a `crud.ServiceOf`, any key    |
 | `server`     | Error, panic and rate-limit handlers for Fiber     |
 | `telegram`   | Sends text or documents as a Telegram bot          |
 | `whatsapp`   | Pairs a device and sends text or documents         |
@@ -67,9 +67,11 @@ so the packages that apply it cannot drift apart:
   mechanism by.
 - `internal/dbdriver`: the driver names and encrypt modes `config`
   validates and `database` connects with.
-- `internal/basename`: the path elements that name no file, which
-  `fileutil` folds onto its fallback name and `xlsx` refuses as a link
-  target.
+- `internal/basename`: the last element of a supplied name, cut at a
+  slash or a backslash, which `fileutil` stores an upload under and
+  `email` and `telegram` send a file under, and the path elements that
+  name no file, which those three fold onto a fallback name and `xlsx`
+  refuses as a link target.
 - `internal/bytesize`: how a limit counted in bytes is named in a
   message, which `fileutil` names its upload cap and the cap on a name's
   length by and `xlsx` its unzip cap.
@@ -503,6 +505,18 @@ as it was, and nil stays nil. An import records an `ErrRejected` against
 its row and goes on; any other error is the database's own, and the next
 row would fail the same way.
 
+```go
+if _, err := repo.Create(ctx, card); database.Duplicate(err) {
+    return nil, ErrCodeTaken
+}
+```
+
+A duplicate key is wrapped in `ErrDuplicate`, which is `ErrRejected` as
+well. `Duplicate` reads one from the driver's error however it was
+wrapped, or after `Rejected`, so a create whose key the client chooses
+reads the refusal of the insert it sent rather than asking first whether
+the key is free, which would still lose to a concurrent insert.
+
 ### Repositories and services
 
 `crud` is the layer a service would otherwise write again for every
@@ -546,14 +560,21 @@ The repository embeds `BaseRepo` by value and is handed `Create`,
 `WithNamespace` and `WithYear`; what a `TableSpec` cannot describe it
 writes itself, with the same builders. `Begin` turns the shared read
 option into a lookup by key or a search, and `Fetch` runs the statement
-as a lookup, a page that is counted first, or a plain list.
+as a lookup, a page that is counted first, or a plain list. A `Read`
+whose filters are built in a method of their own, apart from `Fetch`,
+is tested with no driver: `Query.SQL` and `Query.Args` return the text
+and the values its filters built, and a repository over a nil
+`*sqlx.DB` builds them as any other does.
 
 `BeginJoined` adds joins and extra SELECT expressions written in code,
 such as a flag `database.ExistsFlag` renders, and `AndIn` binds a list
 through `database.InList`. A column the client may leave for the server
 to fill, such as the date of a row, goes in `Stamps`: `Create` and
 `Update` write it as the bound value or, when that is NULL, the
-server's clock.
+server's clock. `PatchStamps` names the stamps `Patch` writes as well,
+always from the clock, for the column a row keeps the time of its last
+change in; `Patch` refuses a column `Patchable` leaves out, and a stamp
+is never `Patchable`.
 
 Nothing in `crud` logs a failure of its own accord. Every error a
 repository returns names its table and method, as
@@ -576,6 +597,7 @@ Parameter helpers for Fiber v3 handlers.
 ```go
 id, err := request.ID(c, "id")          // /items/:id, positive int
 unit, err := request.QueryID(c, "unit") // ?unit=3, same rule as ID
+code, err := request.Key(c, "code")     // /cards/:code, trimmed text
 day, err := request.Date(c, "day")      // /days/:day, 2026-01-02
 ids := request.IDs(c, "ids")            // ?ids=1,2,3, junk skipped
 page, limit := request.Page(c)          // ?page=2&limit=50
@@ -588,8 +610,8 @@ to, err := request.DateBound(c, "to")   // as DatePtr, 400 when malformed
 paid := request.BoolPtr(c, "paid")      // nil unless true/false/yes/no/1/0
 ```
 
-`ID`, `QueryID`, `Date` and `DateBound` are the four that can fail,
-each with a `*fiber.Error` carrying 400 that the caller returns
+`ID`, `QueryID`, `Key`, `Date` and `DateBound` are the five that can
+fail, each with a `*fiber.Error` carrying 400 that the caller returns
 unchanged; `Bounds` reads several `DateBound`s and keeps the first
 failure, for a filter that checks once. The rest
 correct bad input rather than reject it: a junk id is skipped, an
@@ -687,14 +709,32 @@ func NewUnitHandler(log zerolog.Logger, svc UnitService) *UnitHandler {
 }
 ```
 
+`TableOf` and `CRUDOf` are the same two for a key of any type, `CRUDOf`
+over a `crud.ServiceOf`; `Table` and `CRUD` are the ones keyed by an id.
+A table keyed by a code names the route parameter and how to read it,
+and how a row takes the key of PUT's route, which wins over any key the
+body carries:
+
+```go
+h.CRUDOf = rest.NewCRUDOf(rest.NewBase(log, "card", "card"),
+    rest.Param("kode", request.Key), svc, h.filter, h.decode,
+    func(c *Card, kode string) { c.Kode = &kode })
+```
+
+A table the API only reads is built with a nil `remove`, and its routes
+mount GET alone; a DELETE mounted all the same answers 405. `Key` reads
+the route's key for an endpoint of a handler's own as the promoted ones
+read it.
+
 Every failure is returned as a `*fiber.Error` for `server.ErrorHandler`
-to render. A service's `sql.ErrNoRows` answers 404, and any other error a
-500 whose message names what failed while the cause is logged here, once.
+to render. A service's `sql.ErrNoRows` answers 404, a key the table
+already holds 409 `<entity> already exists`, and any other error a 500
+whose message names what failed while the cause is logged here, once.
 `Fetch` reads one row for an endpoint of a handler's own, by an id or by
 a key of any other type, and refuses a missing one as GET `/:id` does.
-`Guard`, which `RequireOwner` builds, runs before PUT and DELETE touch the
-row, and before PUT reads its body. `BatchRows` and `CreateBatch` serve a
-`POST /batch` whose rows share one parent.
+`Guard`, which `RequireOwner` builds for a key of any type, runs before
+PUT and DELETE touch the row, and before PUT reads its body. `BatchRows`
+and `CreateBatch` serve a `POST /batch` whose rows share one parent.
 
 ### httpclient
 
@@ -795,7 +835,8 @@ shifts every date by four years and a day. Read the package documentation
 before importing a workbook from another locale. A column known to be
 written as `1.234.567,89` is read without the guess by
 `DecimalDotGrouped`, and a written date may name its month in English or
-in Indonesian.
+in Indonesian, between spaces or dashes and with or without a full
+stop: `2 Januari 2026`, `02-Jan-2026` and `2 Jan. 2026` are one day.
 
 An upload is opened where it is, in memory, and a program's export is
 laid out from its captions:
