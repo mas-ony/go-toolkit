@@ -1212,30 +1212,39 @@ func TestNewBaseRepoChecksTheKey(t *testing.T) {
 
 	testutil.MustPanic(t, "natural key without KeyOf", func() {
 		NewBaseRepo(nil, &TableSpec[holiday, string]{
-			Name: "h", Key: "code", Writable: []string{"code"},
+			Name: "h", DefaultSort: "h.id", Key: "code",
+			Writable: []string{"code"},
 		}, embed)
 	})
 	testutil.MustPanic(t, "KeyOf on a generated key", func() {
 		NewBaseRepo(nil, &TableSpec[holiday, int]{
-			Name: "h", Key: "id", KeyOf: intKeyOf,
+			Name: "h", DefaultSort: "h.id", Key: "id", KeyOf: intKeyOf,
 		}, embedInt)
 	})
 	testutil.MustPanic(t, "generated key that is not an int", func() {
 		NewBaseRepo(nil, &TableSpec[holiday, string]{
-			Name: "h", Key: "code",
+			Name: "h", DefaultSort: "h.id", Key: "code",
 		}, embed)
 	})
 	testutil.MustPanic(t, "Patchable listing the key", func() {
 		NewBaseRepo(nil, &TableSpec[holiday, int]{
-			Name: "h", Key: "id", Patchable: []string{"id"},
+			Name: "h", DefaultSort: "h.id", Key: "id",
+			Patchable: []string{"id"},
+		}, embedInt)
+	})
+
+	testutil.MustPanic(t, "no DefaultSort", func() {
+		NewBaseRepo(nil, &TableSpec[holiday, int]{
+			Name: "h", Key: "id", Writable: []string{"note"},
 		}, embedInt)
 	})
 
 	NewBaseRepo(nil, &TableSpec[holiday, string]{
-		Name: "h", Key: "code", Writable: []string{"code"}, KeyOf: keyOf,
+		Name: "h", DefaultSort: "h.code", Key: "code",
+		Writable: []string{"code"}, KeyOf: keyOf,
 	}, embed)
 	NewBaseRepo(nil, &TableSpec[holiday, int]{
-		Name: "h", Key: "id", Writable: []string{"note"},
+		Name: "h", DefaultSort: "h.id", Key: "id", Writable: []string{"note"},
 	}, embedInt)
 }
 
@@ -1251,6 +1260,7 @@ func TestNewBaseRepoChecksTheStamps(t *testing.T) {
 			Writable: []string{"body"}, Updatable: []string{"logged"},
 			Stamps: []string{"logged"}},
 	} {
+		spec.DefaultSort = "s.id"
 		testutil.MustPanic(t, "a stamp that is "+name, func() {
 			bareRepo(nil, &spec)
 		})
@@ -1270,11 +1280,13 @@ func TestNewBaseRepoChecksThePatchStamps(t *testing.T) {
 			Writable: []string{"body"}, Stamps: []string{"logged"},
 			Patchable: []string{"logged"}, PatchStamps: []string{"logged"}},
 	} {
+		spec.DefaultSort = "s.id"
 		testutil.MustPanic(t, "a patch stamp that is "+name, func() {
 			bareRepo(nil, &spec)
 		})
 	}
 	bareRepo(nil, &TableSpec[stamped, int]{Name: "s", Key: "id",
-		Writable: []string{"body"}, Stamps: []string{"logged"},
+		DefaultSort: "s.id",
+		Writable:    []string{"body"}, Stamps: []string{"logged"},
 		PatchStamps: []string{"logged"}})
 }

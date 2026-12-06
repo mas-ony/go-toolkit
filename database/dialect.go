@@ -12,8 +12,9 @@ package database
 //	                   MySQL                    SQL Server
 //	-----------------  -----------------------  ---------------------------
 //	row cap            SELECT ... LIMIT n       SELECT TOP (n) ...
-//	page               LIMIT :limit             OFFSET :offset ROWS
-//	                   OFFSET :offset           FETCH NEXT :limit ROWS ONLY
+//	page               LIMIT :page_limit        OFFSET :page_offset ROWS
+//	                   OFFSET :page_offset      FETCH NEXT :page_limit
+//	                                            ROWS ONLY
 //	server clock       NOW()                    SYSDATETIME()
 //	recursive CTE      WITH RECURSIVE x AS (    WITH x AS (
 //	quoted identifier  `name`                   [name]
@@ -449,16 +450,18 @@ func ApplyLimit(query string, n int) string {
 // A caller that gives zero a meaning of its own, such as "no pagination",
 // has to act on it before calling.
 //
-// The two tails name their parameters in opposite order. sqlx.Named emits
-// positional arguments in the order the names occur in the text, so one
-// args map serves both; a query bound with a positional slice would have to
-// follow the order of its tail.
+// The offset and limit are bound as page_offset and page_limit, so a
+// filter of the caller's own bound as offset or limit keeps its value. The
+// two tails name them in opposite order. sqlx.Named emits positional
+// arguments in the order the names occur in the text, so one args map
+// serves both; a query bound with a positional slice would have to follow
+// the order of its tail.
 //
 // To count the matching rows, wrap the query as it was before its ORDER BY
 // and this tail were added. SQL Server rejects an ORDER BY in a derived
 // table that has no TOP or OFFSET, and a COUNT over a page counts only the
-// page. The offset and limit keys left in args do no harm there, because
-// sqlx.Named ignores keys the text does not reference.
+// page. The page_offset and page_limit keys left in args do no harm there,
+// because sqlx.Named ignores keys the text does not reference.
 func PageClause(args map[string]any, page, limit int) string {
 	return activeDialect().PageClause(args, page, limit)
 }
@@ -591,13 +594,13 @@ func (d Dialect) PageClause(args map[string]any, page, limit int) string {
 	if page-1 <= math.MaxInt/limit {
 		offset = (page - 1) * limit
 	}
-	args["offset"] = offset
-	args["limit"] = limit
+	args["page_offset"] = offset
+	args["page_limit"] = limit
 
 	if mysql {
-		return "\nLIMIT :limit OFFSET :offset"
+		return "\nLIMIT :page_limit OFFSET :page_offset"
 	}
-	return "\nOFFSET :offset ROWS FETCH NEXT :limit ROWS ONLY"
+	return "\nOFFSET :page_offset ROWS FETCH NEXT :page_limit ROWS ONLY"
 }
 
 // RecursiveCTE is RecursiveCTE in the grammar d rather than the selected

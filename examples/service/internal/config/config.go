@@ -101,11 +101,13 @@ type Config struct {
 	WhatsApp *config.WhatsAppConfig
 
 	// Email is notification.email.*: the SMTP relay mail is handed to.
-	// In use only while notification.channels lists email.
+	// Never in use here: this service wires no email sender, so New
+	// refuses email in notification.channels.
 	Email *config.EmailConfig
 
 	// Telegram is notification.telegram.*: the bot messages are sent
-	// as. In use only while notification.channels lists telegram.
+	// as. Never in use here: this service wires no Telegram sender, so
+	// New refuses telegram in notification.channels.
 	Telegram *config.TelegramConfig
 
 	// Fiber is fiber.*: the HTTP server's own settings.
@@ -261,6 +263,7 @@ func New(path string) (*Config, error) {
 func (c *Config) sectionList() []config.Section {
 	return []config.Section{
 		{Name: "app", Prefix: "app", Value: c.App},
+		{Name: "database", Prefix: "database", Value: c.Database},
 		{Name: "notification", Prefix: "notification",
 			Value: c.Notification},
 		{Name: config.ChannelWhatsApp, Prefix: "notification.whatsapp",
@@ -274,7 +277,6 @@ func (c *Config) sectionList() []config.Section {
 		{Name: config.AuthModeJWT, Prefix: "fiber.jwt", Value: c.JWT},
 		{Name: config.AuthModeSession, Prefix: "fiber.session",
 			Value: c.Session},
-		{Name: "database", Prefix: "database", Value: c.Database},
 		{Name: "client", Prefix: "fiber.client", Value: c.Client},
 		{Name: "limiter", Prefix: "fiber.limiter", Value: c.Limiter},
 		{Name: "listen", Prefix: "fiber.listen", Value: c.Listen},
@@ -354,9 +356,12 @@ func (c *Config) plan(supplied config.Supplied) []config.Section {
 
 // validateCrossSection holds the rules the toolkit leaves to the
 // application because no section's Validate can check them: each needs
-// keys from two sections or, for fiber.body_limit, a key and a limit
-// set in code (fileutil.MaxFileBytes). Every rule appends rather than
-// returning early, so all of them report in one pass.
+// keys from two sections, or a key and something outside the
+// configuration: fileutil.MaxFileBytes for fiber.body_limit, how
+// Fiber's prefork shuts down for fiber.listen.enable_prefork, and the
+// channels this service sends on for notification.channels. Every
+// rule appends rather than returning early, so all of them report in
+// one pass.
 func (c *Config) validateCrossSection() []error {
 	var errs []error
 
@@ -410,6 +415,21 @@ func (c *Config) validateCrossSection() []error {
 			"at least %d (got %s): %s", minBody, got, why))
 	}
 
+	// notification.channels against the channels this service sends on,
+	// WhatsApp only. email and telegram are channels the toolkit
+	// knows, so without this rule a listed one would be validated and
+	// logged as in use, yet nothing here would ever send on it. Each is
+	// asked about by name, so an unknown name such as "sms" is left to
+	// the notification section, which already reports it.
+	for _, ch := range []string{config.ChannelEmail, config.ChannelTelegram} {
+		if c.Notification.Enabled(ch) {
+			errs = append(errs, fmt.Errorf("notification.channels "+
+				"lists %s, but this service sends on %s only, so "+
+				"nothing would ever send on it", ch,
+				config.ChannelWhatsApp))
+		}
+	}
+
 	// app.host against fiber.listen.listener_network. On a unix socket
 	// app.host is the socket path (see Addr), and an empty one would
 	// fail inside net.Listen with a message naming neither key.
@@ -447,22 +467,22 @@ func (c *Config) validateCrossSection() []error {
 			config.DefaultRequestIDHeader))
 	}
 
-	// fiber.listen.enable_prefork against fiber.auth.mode. Each prefork
-	// worker is a process with its own in-memory session store, so under
-	// session auth a request that lands on another worker arrives logged
-	// out. JWT and no authentication keep no login state in the process,
-	// so neither is refused. Drop this rule if the application installs
-	// a shared session Storage.
-	//
-	// The rate limiter's counters and the database pool are per worker
-	// too, but prefork multiplies those limits rather than breaking
-	// requests, so config.yaml documents them and nothing refuses them.
-	if c.Auth.IsSession() && c.Listen.EnablePrefork {
+	// fiber.listen.enable_prefork against how Fiber's prefork shuts
+	// down, which cannot drain under the releases go.mod pins. The
+	// master never serves, and in a container it is the only process
+	// that receives SIGTERM, so the workers are never told to drain. A
+	// worker that does drain, because the signal reached its whole
+	// process group, is respawned by fasthttp's master as a fresh copy
+	// of the service until fiber.listen.prefork_recover_threshold is
+	// passed. Every worker would also hold its own session store,
+	// rate-limit counters and database pool. Scale with replicas
+	// instead.
+	if c.Listen.EnablePrefork {
 		errs = append(errs, errors.New("fiber.listen.enable_prefork "+
-			"cannot be true while fiber.auth.mode is session: "+
-			"every worker keeps its own in-memory session store, "+
-			"so a request that lands on another worker arrives "+
-			"logged out"))
+			"must be false: a preforked server cannot drain on "+
+			"shutdown, because in a container only the master "+
+			"receives SIGTERM, and the master respawns every worker "+
+			"that exits; run more replicas instead"))
 	}
 
 	// fiber.zerolog.levels against app.env. The rule assumes the access
@@ -493,7 +513,9 @@ func (c *Config) validateCrossSection() []error {
 //
 // The cross-section rules run even when a section they read has failed
 // its own checks, so one bad value can produce two messages. Each names
-// its keys, so both point at the same fix.
+// its keys, so both point at the same fix. The exception is a listed
+// email or telegram channel: its section still reports the keys it
+// lacks, though the fix is to drop the channel.
 func (c *Config) validate() error {
 	var errs []error
 	for _, s := range c.sections {

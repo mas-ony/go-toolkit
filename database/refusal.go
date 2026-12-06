@@ -12,8 +12,9 @@ import (
 
 // ErrRejected is what Rejected wraps for a statement the table refused
 // for the values it was sent: a NULL in a NOT NULL column, a value too
-// long or out of range for its column, a value of the wrong type, or a
-// key that is already stored.
+// long or out of range for its column, a value of the wrong type, a
+// foreign key or CHECK constraint the row breaks, a parent row deleted
+// while children still point at it, or a key that is already stored.
 //
 // It is about the row rather than the database, so a caller storing many
 // rows records it against the row and goes on to the next. Any other
@@ -97,7 +98,8 @@ func refusal(err error) (message string, kind error) {
 			return sqlServer.Message, ErrDuplicate
 		case 515, // NULL in a NOT NULL column
 			2628, 8152, // value too long
-			8114, 8115: // wrong type, out of range
+			8114, 8115, // wrong type, out of range
+			547: // FOREIGN KEY or CHECK constraint
 			return sqlServer.Message, ErrRejected
 		}
 	}
@@ -109,7 +111,10 @@ func refusal(err error) (message string, kind error) {
 		case 1048, // NULL in a NOT NULL column
 			1406,       // value too long
 			1366, 1292, // value of the wrong type
-			1264: // value out of range
+			1264,       // value out of range
+			1451, 1452, // foreign key: parent in use, parent missing
+			1217, 1216, // the same, for an account without DDL rights
+			3819: // CHECK constraint
 			return mySQL.Message, ErrRejected
 		}
 	}

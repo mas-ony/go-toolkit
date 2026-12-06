@@ -259,8 +259,9 @@ func TestApplyLimitLeavesQueryUnchanged(t *testing.T) {
 // offset that would overflow.
 func TestPageClause(t *testing.T) {
 	tails := map[Dialect]string{
-		DialectMySQL:     "\nLIMIT :limit OFFSET :offset",
-		DialectSQLServer: "\nOFFSET :offset ROWS FETCH NEXT :limit ROWS ONLY",
+		DialectMySQL: "\nLIMIT :page_limit OFFSET :page_offset",
+		DialectSQLServer: "\nOFFSET :page_offset ROWS " +
+			"FETCH NEXT :page_limit ROWS ONLY",
 	}
 	cases := []struct {
 		name                  string
@@ -282,10 +283,10 @@ func TestPageClause(t *testing.T) {
 			if got := PageClause(args, c.page, c.limit); got != tails[d] {
 				t.Errorf("%v %s: tail = %q", d, c.name, got)
 			}
-			if args["offset"] != c.wantOffset ||
-				args["limit"] != c.wantLimit {
+			if args["page_offset"] != c.wantOffset ||
+				args["page_limit"] != c.wantLimit {
 				t.Errorf("%v %s: offset, limit = %v, %v; want %d, %d",
-					d, c.name, args["offset"], args["limit"],
+					d, c.name, args["page_offset"], args["page_limit"],
 					c.wantOffset, c.wantLimit)
 			}
 		}
@@ -294,16 +295,18 @@ func TestPageClause(t *testing.T) {
 
 // PageClause relies on two sqlx.Named behaviours: positional arguments
 // follow the order of the names in the text, and keys the text does not
-// reference are ignored.
+// reference are ignored. A filter of the query's own bound as limit or
+// offset keeps its value beside the page's.
 func TestPageClauseBindsThroughSqlxNamed(t *testing.T) {
-	const query = "SELECT a FROM t WHERE b = :b ORDER BY a"
+	const query = "SELECT a FROM t WHERE b = :b " +
+		"AND c < :limit AND d > :offset ORDER BY a"
 	want := map[Dialect][]any{
-		DialectMySQL:     {"x", 10, 20},
-		DialectSQLServer: {"x", 20, 10},
+		DialectMySQL:     {"x", 7, 8, 10, 20},
+		DialectSQLServer: {"x", 7, 8, 20, 10},
 	}
 	for _, d := range dialects {
 		withDialect(t, d)
-		args := map[string]any{"b": "x"}
+		args := map[string]any{"b": "x", "limit": 7, "offset": 8}
 		tail := PageClause(args, 3, 10)
 
 		_, got, err := sqlx.Named(query+tail, args)

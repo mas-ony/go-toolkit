@@ -340,35 +340,24 @@ func TestCommittedConfigLoads(t *testing.T) {
 	}
 }
 
-// TestCommittedConfigLoadsWithEveryChannel switches all three channels on
-// in the repository's own config.yaml, supplying only the token the file
-// leaves blank. The examples in the file are then known to be valid when
-// they are used, and not only while their channels are off, and the
-// values it gives telegram are the ones the section reads.
-func TestCommittedConfigLoadsWithEveryChannel(t *testing.T) {
+// TestCommittedChannelSectionsAreValid switches all three channels on in
+// the repository's own config.yaml, supplying only the token the file
+// leaves blank. The channel rule refuses email and telegram, and it has
+// to be the only refusal: the file's sections for every channel are then
+// known to be valid, for a service that does send on all three.
+func TestCommittedChannelSectionsAreValid(t *testing.T) {
 	credentials(t)
 	t.Setenv("FIBER_JWT_SECRET", jwtMode["FIBER_JWT_SECRET"])
 	t.Setenv("NOTIFICATION_CHANNELS", "whatsapp,email,telegram")
 	t.Setenv("NOTIFICATION_TELEGRAM_TOKEN", testBotToken)
 
-	c, err := New(committedConfig)
-	if err != nil {
-		t.Fatalf("%s does not load with every channel on:\n%v",
-			committedConfig, err)
-	}
-	if got := strings.Join(c.Notification.Channels, ","); got !=
-		"whatsapp,email,telegram" {
-		t.Errorf("channels = %q, want all three", got)
-	}
-
-	got, raw := logSections(t, c)
-	const want = "Token=(set) APIURL=https://api.telegram.org (default) " +
-		"Timeout=30s Async=true"
-	if got["telegram"] != want {
-		t.Errorf("telegram logged %q, want %q", got["telegram"], want)
-	}
-	if strings.Contains(raw, testBotToken) {
-		t.Errorf("the startup log carries the bot token:\n%s", raw)
+	_, err := New(committedConfig)
+	wantErr(t, err, "notification.channels lists email",
+		"notification.channels lists telegram")
+	// errors.Join puts each problem on a line of its own.
+	if n := strings.Count(err.Error(), "\n") + 1; n != 2 {
+		t.Errorf("%d problems, want the two refused channels alone:\n%v",
+			n, err)
 	}
 }
 
@@ -487,17 +476,13 @@ func TestRules(t *testing.T) {
 			env{"FIBER_AUTH_MODE": "jwt"},
 			"fiber.jwt.secret is required"},
 		{"jwt mode with its secret", jwtMode, ""},
+		// A short secret would fail the jwt section's own checks, so
+		// loading shows the section was skipped.
+		{"jwt not chosen is not validated",
+			env{"FIBER_JWT_SECRET": "short"}, ""},
 		{"a chosen channel demands its section",
 			env{"NOTIFICATION_CHANNELS": "whatsapp,email"},
 			"notification.email.host is required"},
-		{"a chosen channel with its section", env{
-			"NOTIFICATION_CHANNELS":      "whatsapp,email",
-			"NOTIFICATION_EMAIL_HOST":    "smtp.example.go.id",
-			"NOTIFICATION_EMAIL_PORT":    "587",
-			"NOTIFICATION_EMAIL_TLS":     "starttls",
-			"NOTIFICATION_EMAIL_FROM":    "noreply@example.go.id",
-			"NOTIFICATION_EMAIL_TIMEOUT": "30s",
-		}, ""},
 		// The host alone would fail the email section's own checks,
 		// so loading shows the section was skipped.
 		{"a channel not chosen is not validated", env{
@@ -506,7 +491,6 @@ func TestRules(t *testing.T) {
 		{"telegram demands its section",
 			env{"NOTIFICATION_CHANNELS": "telegram"},
 			"notification.telegram.token is required"},
-		{"telegram with its section", telegramOn, ""},
 		{"a chosen telegram section is held to its rules",
 			merge(telegramOn, env{
 				"NOTIFICATION_TELEGRAM_API_URL": "http://bot.example.go.id",
@@ -535,6 +519,15 @@ func TestRules(t *testing.T) {
 			env{"FIBER_BODY_LIMIT": "22020095"},
 			"fiber.body_limit must be at least 22020096"},
 
+		{"email, which nothing here sends on",
+			env{"NOTIFICATION_CHANNELS": "whatsapp,email"},
+			"notification.channels lists email"},
+		{"telegram, however it is spelled",
+			env{"NOTIFICATION_CHANNELS": " Telegram "},
+			"notification.channels lists telegram"},
+		{"whatsapp, the channel this service sends on",
+			env{"NOTIFICATION_CHANNELS": "whatsapp"}, ""},
+
 		{"a unix socket demands app.host",
 			env{"FIBER_LISTEN_LISTENER_NETWORK": "unix"},
 			"app.host is required when"},
@@ -559,8 +552,9 @@ func TestRules(t *testing.T) {
 		}, ""},
 
 		{"prefork under session auth", prefork,
-			"fiber.listen.enable_prefork cannot be true"},
-		{"prefork under jwt auth", merge(jwtMode, prefork), ""},
+			"fiber.listen.enable_prefork must be false"},
+		{"prefork under jwt auth", merge(jwtMode, prefork),
+			"fiber.listen.enable_prefork must be false"},
 
 		{"debug outside development", env{
 			"APP_ENV":              "production",
@@ -648,7 +642,7 @@ func TestAddr(t *testing.T) {
 // case supplies keys for three switched-off sections, fiber.jwt through
 // its secret, notification.email through its host and
 // notification.whatsapp through its one key, so the log has to mark
-// those inactive with the reason, mark untouched optional and
+// those inactive with the reason, mark the untouched optional and
 // switched-off sections as not configured, print the sections in use
 // with their values, and never print a credential.
 //
@@ -693,23 +687,6 @@ func TestLogShowsWhatIsInUse(t *testing.T) {
 	}
 }
 
-// TestLogShowsTelegramWithoutItsToken switches telegram on and checks the
-// startup line it gets: the values the environment gave it, and the token
-// reported as set and never printed.
-func TestLogShowsTelegramWithoutItsToken(t *testing.T) {
-	c := mustLoad(t, base, telegramOn)
-	got, raw := logSections(t, c)
-
-	const want = "Token=(set) APIURL=https://api.telegram.org (default) " +
-		"Timeout=30s Async=false"
-	if got["telegram"] != want {
-		t.Errorf("telegram logged %q, want %q", got["telegram"], want)
-	}
-	if strings.Contains(raw, testBotToken) {
-		t.Errorf("the startup log carries the bot token:\n%s", raw)
-	}
-}
-
 // TestLogMarksASuppliedTelegramSectionInactive supplies the token without
 // choosing the channel. The section is skipped, and the log says it was
 // supplied and why it is not in use. That holds only while the section's
@@ -731,17 +708,14 @@ func TestLogMarksASuppliedTelegramSectionInactive(t *testing.T) {
 
 // TestAuthIsOptional leaves fiber.auth.mode out. With no mode, neither
 // auth section is in use: fiber.session is not demanded when absent and
-// is skipped when present, prefork is allowed, and the startup log says
-// which sections were left out and why the supplied ones are unused.
+// is skipped when present, and the startup log says which sections were
+// left out and why the supplied ones are unused.
 func TestAuthIsOptional(t *testing.T) {
 	noAuth := cut(t, base, authBlock)
 	noSession := cut(t, noAuth, sessionBlock)
 
 	t.Run("no session keys are demanded", func(t *testing.T) {
 		mustLoad(t, noSession, nil)
-	})
-	t.Run("prefork is allowed", func(t *testing.T) {
-		mustLoad(t, noSession, prefork)
 	})
 	t.Run("an unknown mode is still refused", func(t *testing.T) {
 		_, err := load(t, noSession, env{"FIBER_AUTH_MODE": "JWT"})

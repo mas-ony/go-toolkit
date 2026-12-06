@@ -6,9 +6,11 @@ package rest
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/go-sql-driver/mysql"
 	"github.com/gofiber/fiber/v3"
 )
 
@@ -44,6 +46,15 @@ func TestDelete(t *testing.T) {
 	svc.deleteErr = sql.ErrNoRows
 	expect(t, send(t, app, "4", "DELETE", "/r/7", ""),
 		404, "row not found")
+
+	// A row others still point at is the request's mistake, not an outage.
+	svc.deleteErr = fmt.Errorf("row.Delete: %w", &mysql.MySQLError{
+		Number: 1451, Message: "parent row in child_table"})
+	res = send(t, app, "4", "DELETE", "/r/7", "")
+	expect(t, res, 422, "row was rejected")
+	if strings.Contains(res.raw, "child_table") {
+		t.Errorf("the server's message reached the client: %s", res.raw)
+	}
 }
 
 // A table built without remove serves GET, and answers a DELETE mounted

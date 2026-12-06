@@ -203,9 +203,11 @@
 // # Contexts
 //
 // Every helper that reaches the driver takes a context and hands it on, so
-// pass the request's context down through the service layer. A read that
-// starts from context.Background() leaves its statement running after the
-// client that asked for it has gone.
+// pass the request's context down through the service layer. Under Fiber
+// that context ends only when something ends it: Fiber's own never does,
+// not even when the client hangs up, so mount server.Deadline. Without
+// it a statement, and a wait for a free connection, runs as long as it
+// takes.
 //
 // NewContext is the exception that proves the rule: its context governs the
 // startup ping alone and does not outlive the call, because the pool it

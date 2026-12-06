@@ -296,10 +296,15 @@ func NewListenConfig(v *viper.Viper) *ListenConfig {
 			//   - The rate limiter. Each worker counts on its own, so the
 			//     per-client quota becomes fiber.limiter.max × workers.
 			//
-			// Graceful shutdown also needs every child to receive SIGTERM.
-			// Fiber handles the fork side, but systemd or Docker must signal
-			// the process GROUP rather than only the parent, or the children
-			// are killed outright while the parent drains.
+			// Graceful shutdown does not work under prefork with the Fiber
+			// and fasthttp releases go.mod pins. The master never serves:
+			// cancelling its GracefulContext only runs its shutdown hooks,
+			// and it keeps supervising. A SIGTERM that reaches only the
+			// master, as in a container, therefore leaves every child
+			// serving until the orchestrator kills them all, and a child
+			// that does receive it drains, exits, and is respawned as a
+			// fresh process until prefork_recover_threshold is passed. The
+			// example service refuses prefork for this reason.
 			EnablePrefork: v.GetBool("fiber.listen.enable_prefork"),
 
 			// EnablePrintRoutes prints all registered routes to stdout at
@@ -417,9 +422,11 @@ func NewListenConfig(v *viper.Viper) *ListenConfig {
 
 			// ShutdownTimeout is how long Fiber lets in-flight requests finish
 			// once a graceful shutdown BEGINS, before it stops waiting. Under
-			// prefork that holds in every worker: Listen starts the shutdown
-			// goroutine before it takes the prefork branch, so each worker
-			// drains on its own context.
+			// prefork it holds in each child separately, and only in a child
+			// whose own GracefulContext is cancelled: the master never serves,
+			// so cancelling it there only runs its shutdown hooks, and
+			// fasthttp's master respawns every child that exits, a drained one
+			// included, until prefork_recover_threshold is passed.
 			//
 			// Fiber installs no signal handler. It starts its shutdown
 			// goroutine only when ListenConfig.GracefulContext is non-nil, and

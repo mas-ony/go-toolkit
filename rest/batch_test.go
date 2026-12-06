@@ -7,18 +7,23 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/mas-ony/go-toolkit/internal/testutil"
 	"github.com/rs/zerolog"
 )
 
-// BatchRows refuses an empty batch and one without its parent, in that
-// order, and builds one row per item under the parent; CreateBatch
-// answers 201 with the rows, or 500 when the service fails.
+// BatchRows refuses an empty batch, one over MaxBatchItems and one
+// without its parent, in that order, and builds one row per item under
+// the parent; CreateBatch answers 201 with the rows, or 500 when the
+// service fails.
 func TestBatch(t *testing.T) {
+	testutil.Set(t, &MaxBatchItems, 2)
 	svc := &fakeService{}
 	app := newApp(newHandler(zerolog.Nop(), svc), svc)
 
 	expect(t, send(t, app, "4", "POST", "/r/batch", `{"parent":9}`),
 		400, "items must not be empty")
+	expect(t, send(t, app, "4", "POST", "/r/batch", `{"items":[{},{},{}]}`),
+		400, "items must not hold more than 2")
 	expect(t, send(t, app, "4", "POST", "/r/batch", `{"items":[{}]}`),
 		400, "parent is required")
 	if svc.called("CreateBatch") {

@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gofiber/fiber/v3"
 	fiberrecover "github.com/gofiber/fiber/v3/middleware/recover"
@@ -128,6 +130,41 @@ func TestStackTraceHandler(t *testing.T) {
 	if !panicked {
 		t.Errorf("no recovered panic line: %s", buf.String())
 	}
+}
+
+// Deadline gives a handler a context that ends d after the request
+// starts, and ends it once the handler has returned.
+func TestDeadline(t *testing.T) {
+	app := fiber.New()
+	app.Use(Deadline(20 * time.Millisecond))
+	var waited, quick context.Context
+	app.Get("/wait", func(c fiber.Ctx) error {
+		waited = c.Context()
+		select {
+		case <-waited.Done():
+		case <-time.After(time.Second):
+		}
+		return c.SendStatus(204)
+	})
+	app.Get("/quick", func(c fiber.Ctx) error {
+		quick = c.Context()
+		return c.SendStatus(204)
+	})
+
+	for _, path := range []string{"/wait", "/quick"} {
+		status, _ := fibertest.Send(t, app,
+			httptest.NewRequest("GET", path, nil))
+		if status != 204 {
+			t.Fatalf("%s: got %d", path, status)
+		}
+	}
+	if err := waited.Err(); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("/wait ended with %v, want the deadline", err)
+	}
+	if err := quick.Err(); !errors.Is(err, context.Canceled) {
+		t.Errorf("/quick ended with %v, want it cancelled", err)
+	}
+	testutil.MustPanic(t, "Deadline(0)", func() { Deadline(0) })
 }
 
 // LimitReached hands the 429 to the error handler.

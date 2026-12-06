@@ -66,9 +66,9 @@
 // of content before excelize is handed any of it. Content that is no
 // ZIP archive, or whose workbook lists no sheet, is ErrNotWorkbook: a
 // legacy .xls, an encrypted workbook, an HTML or CSV export renamed, a
-// .docx. A workbook that would expand past MaxUnzippedBytes is
-// ErrTooLarge, which is what keeps a few megabytes of DEFLATE from
-// asking excelize for gigabytes.
+// .docx. A workbook that would expand past MaxUnzippedBytes, or past
+// MaxUnzippedRatio times its own size, is ErrTooLarge, which is what
+// keeps a few megabytes of DEFLATE from asking excelize for gigabytes.
 //
 // After the rows are read, the reading is held against the sheet's own
 // XML. Excelize takes the first fault in a sheet's XML for its end, so a

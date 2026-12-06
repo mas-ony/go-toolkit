@@ -1,10 +1,11 @@
 // Package server holds the parts of a Fiber application's wiring that are
 // functions rather than configuration: the error handler every service
-// installs, and the recover middleware's stack-trace handler. Package
-// config builds every fiber.* section from configuration and leaves these
-// out, because each closes over a logger that does not exist when
-// configuration is read; FiberConfig's documentation says so for
-// ErrorHandler, and RecoverConfig.WithStackTraceHandler takes the other.
+// installs, the recover middleware's stack-trace handler, and Deadline,
+// the time limit every request runs under. Package config builds every
+// fiber.* section from configuration and leaves these out, because each
+// closes over a logger that does not exist when configuration is read;
+// FiberConfig's documentation says so for ErrorHandler, and
+// RecoverConfig.WithStackTraceHandler takes the other.
 //
 //	fiberCfg := *cfg.Fiber.Config
 //	field := cfg.Zerolog.RequestIDField()
@@ -12,6 +13,7 @@
 //	app := fiber.New(fiberCfg)
 //	app.Use(fiberrecover.New(cfg.Recover.WithStackTraceHandler(
 //		server.StackTraceHandler(log, field))))
+//	app.Use(server.Deadline(30 * time.Second))
 //
 // # Why not package response
 //

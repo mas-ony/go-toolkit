@@ -83,7 +83,8 @@ type TableSpec[T any, K comparable] struct {
 	// SortCols is the ORDER BY allowlist.
 	SortCols []string
 	// DefaultSort is the ORDER BY used when the caller names none, or
-	// only names columns outside SortCols.
+	// only names columns outside SortCols. It is required: a list read
+	// without it would send a bare ORDER BY.
 	DefaultSort string
 }
 
@@ -129,7 +130,8 @@ func values(names, stamps []string) []string {
 // binds the key under its column name beside the patched columns,
 // Stamps names neither the key nor a column Writable or Updatable lists,
 // which a statement would then write twice, and PatchStamps names only
-// stamps, none of them Patchable, for the same reason. A mismatch is a
+// stamps, none of them Patchable, for the same reason, and DefaultSort
+// is set, since every list read orders by it. A mismatch is a
 // wiring mistake, so it stops the program when the repository is
 // constructed rather than failing its first write.
 //
@@ -161,5 +163,8 @@ func (s *TableSpec[T, K]) check() {
 			fail("patch stamp " + c +
 				" is missing from Stamps or listed in Patchable")
 		}
+	}
+	if s.DefaultSort == "" {
+		fail("DefaultSort is empty, so a list read sends a bare ORDER BY")
 	}
 }

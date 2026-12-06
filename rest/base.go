@@ -31,7 +31,7 @@ type Base struct {
 
 // logAt writes msg on e with what every line Base logs carries beside the
 // handler, the method and the path of the request, so Internal, Deny,
-// Bind and the 409 of FailWith place a line the same way. The keys are
+// Bind and the 409 and 422 of FailWith place a line the same way. The keys are
 // logfield's, the ones server's lines carry them under too.
 func logAt(e *zerolog.Event, c fiber.Ctx, msg string) {
 	logfield.Request(e, c.Method(), c.Path()).Msg(msg)
@@ -113,13 +113,16 @@ func (b Base) created(c fiber.Ctx, data any, err error) error {
 // Fail answers an error from the service: 404 when no row matched, which
 // a service reports as sql.ErrNoRows, 409 "<Entity> already exists" when
 // the table refused a key it already holds, which database.Duplicate
-// reads, and otherwise 500 with the message "failed to <action>
-// <Entity>".
+// reads, 422 "<Entity> was rejected" for any other row the table
+// refused, which database.Rejected reads: a value too long or of the
+// wrong type, a missing required value, a foreign key or CHECK the row
+// breaks, or a delete of a row others still point at, and otherwise 500
+// with the message "failed to <action> <Entity>".
 //
-// A key already stored is the request's mistake, not the server's: a
-// client that chose a code another row carries, or a value a unique
-// index holds once. It is logged at warn level with the server's
-// message, which names the key the client is not told of.
+// A refused row is the request's mistake, not the server's: a client
+// that chose a code another row carries, or sent a value its column
+// cannot hold. It is logged at warn level with the server's message,
+// which names the key or column the client is not told of.
 func (b Base) Fail(c fiber.Ctx, err error, action string) error {
 	return b.FailWith(c, err, "failed to "+action+" "+b.Entity)
 }
@@ -133,6 +136,10 @@ func (b Base) FailWith(c fiber.Ctx, err error, msg string) error {
 		exists := b.Entity + " already exists"
 		logAt(b.Log.Warn().Err(err), c, exists)
 		return fiber.NewError(fiber.StatusConflict, exists)
+	case errors.Is(database.Rejected(err), database.ErrRejected):
+		rejected := b.Entity + " was rejected"
+		logAt(b.Log.Warn().Err(err), c, rejected)
+		return fiber.NewError(fiber.StatusUnprocessableEntity, rejected)
 	}
 	return b.Internal(c, err, msg)
 }

@@ -1,8 +1,10 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"runtime/debug"
+	"time"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/middleware/requestid"
@@ -86,6 +88,29 @@ func StackTraceHandler(
 	return func(c fiber.Ctx, e any) {
 		panicked := logfield.Panic(l.Error(), e, debug.Stack())
 		requestFields(panicked, c, requestIDField).Msg("recovered panic")
+	}
+}
+
+// Deadline returns middleware that gives every request a context which
+// ends d after the request starts, and ends at the latest when the
+// handler returns. Fiber's own request context never ends, a client that
+// hangs up included, so without this a query or an outbound call a
+// handler starts with c.Context() runs as long as the other side takes,
+// and a full connection pool queues requests with no limit.
+//
+// Mount it after requestid and recover, before the routes. Work that
+// outlives the request, such as an async notify.Run, drops the deadline
+// with context.WithoutCancel, as notify does. Deadline panics when d is
+// not positive, which would end every request as it starts.
+func Deadline(d time.Duration) fiber.Handler {
+	if d <= 0 {
+		panic("server: Deadline needs a positive duration")
+	}
+	return func(c fiber.Ctx) error {
+		ctx, cancel := context.WithTimeout(c.Context(), d)
+		defer cancel()
+		c.SetContext(ctx)
+		return c.Next()
 	}
 }
 

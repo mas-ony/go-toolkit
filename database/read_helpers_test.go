@@ -565,7 +565,7 @@ func TestCountQueryIgnoresArgsTheTextDoesNotMention(t *testing.T) {
 	q := &queryDB{cols: []string{""}, rows: [][]driver.Value{{int64(3)}}}
 	db := q.open(t, "mysql")
 
-	args := map[string]any{"min_grp": 7, "offset": 40, "limit": 20}
+	args := map[string]any{"min_grp": 7, "page_offset": 40, "page_limit": 20}
 	if _, err := CountQuery(context.Background(), db,
 		"SELECT t.id FROM t WHERE t.grp >= :min_grp", args); err != nil {
 		t.Fatalf("CountQuery: %v", err)

@@ -177,6 +177,18 @@ var errNoSheet = fmt.Errorf("%w: it holds no sheet", ErrNotWorkbook)
 // without synchronisation.
 var MaxUnzippedBytes int64 = 1 << 30
 
+// MaxUnzippedRatio caps what a workbook may expand to by its own size:
+// the declared sizes may sum to at most this many times the bytes of
+// the archive, 30 unless a caller sets another, whichever of this and
+// MaxUnzippedBytes is lower. Zero or negative disables it.
+//
+// MaxUnzippedBytes alone lets a 2 MB upload unzip to 300 MiB of sheet,
+// which took excelize 24 seconds of CPU to read. Workbooks that
+// Excel and excelize write compress seven to thirteen times, so 30
+// passes them and makes a sender pay in bytes for the work it asks for.
+// It is read as MaxUnzippedBytes is, so assign it at startup too.
+var MaxUnzippedRatio int64 = 30
+
 // Errors returned by Open and OpenBytes.
 var (
 	// ErrNotWorkbook means the content is not a workbook this package
@@ -326,11 +338,13 @@ func lastRowNumber(b []byte) int {
 //
 // It fails with ErrNotWorkbook for content that is no ZIP archive or
 // whose workbook lists no sheet, and with ErrTooLarge for an archive
-// that would expand past MaxUnzippedBytes. The cap is settled first, on
-// the directory alone, so an archive over it is refused before any of
-// it is unpacked. The refusal names the cap through bytesize.Label, the
-// rule fileutil names its upload cap by, so a cap no unit divides is
-// given in bytes rather than rounded.
+// that would expand past MaxUnzippedBytes, or past MaxUnzippedRatio
+// times size when that is lower. The cap is settled first, on the
+// directory alone, so an archive over it is refused before any of it is
+// unpacked. A refusal by MaxUnzippedBytes names the cap through
+// bytesize.Label, the rule fileutil names its upload cap by, so a cap no
+// unit divides is given in bytes rather than rounded; one by the ratio
+// names the ratio, which the sender can act on.
 //
 // A size past what an int64 holds is refused whatever the cap. Excelize
 // adds the sizes up as int64, where such a size is negative: it passes
@@ -345,14 +359,20 @@ func inspect(r io.ReaderAt, size int64) (*archive, error) {
 	if MaxUnzippedBytes > 0 {
 		limit = uint64(MaxUnzippedBytes)
 	}
+	over := "more than " + bytesize.Label(int64(limit))
+	// Compared by division, so a large ratio cannot overflow the product.
+	if r := MaxUnzippedRatio; r > 0 && uint64(size) < limit/uint64(r) {
+		limit = uint64(size) * uint64(r)
+		over = fmt.Sprintf("more than %d times its own size", r)
+	}
 	a := &archive{parts: make(map[string]*zip.File, len(zr.File))}
 	var unzipped uint64
 	for _, f := range zr.File {
 		// Compared before it is added, so a declared size near the top
 		// of uint64 cannot wrap the sum back under the cap.
 		if f.UncompressedSize64 > limit-unzipped {
-			return nil, fmt.Errorf("%w: it expands to more than %s",
-				ErrTooLarge, bytesize.Label(int64(limit)))
+			return nil, fmt.Errorf("%w: it expands to %s",
+				ErrTooLarge, over)
 		}
 		unzipped += f.UncompressedSize64
 

@@ -125,13 +125,15 @@ func scanned(xml string, step int) (int, []string) {
 // The sum of the declared sizes is held against MaxUnzippedBytes: at the
 // cap a workbook passes, one byte over it is refused, in one part or
 // across several, and a size near the top of uint64 cannot wrap the sum
-// back under the cap.
+// back under the cap. The archives claim far more than 30 times their
+// size, so the ratio is off here, to test the cap alone.
 //
 // The last two cases are the reason the check cannot be left to
 // excelize. It adds the sizes up as int64, where a size of 2^63 or more
 // is negative: the sum goes DOWN, its limit passes, and the allocation
 // sized by that number panics.
 func TestInspectHoldsTheDirectoryAgainstTheCap(t *testing.T) {
+	testutil.Set(t, &MaxUnzippedRatio, 0)
 	// room is what the cap leaves the sheets once the parts that list
 	// them are counted, and half and rest are that in two.
 	room := uint64(MaxUnzippedBytes) - listingBytes
@@ -169,8 +171,9 @@ func TestInspectHoldsTheDirectoryAgainstTheCap(t *testing.T) {
 // The refusal names the cap as it is set, in the largest unit that
 // divides it, and in bytes when none does. A cap rounded to whole
 // mebibytes would name one under a mebibyte as 0 MiB, a limit nobody
-// set.
+// set. The ratio is off, as above.
 func TestInspectNamesTheCapExactly(t *testing.T) {
+	testutil.Set(t, &MaxUnzippedRatio, 0)
 	for limit, want := range map[int64]string{
 		1500:     "more than 1500 bytes",
 		64 << 10: "more than 64 KiB",
@@ -187,11 +190,12 @@ func TestInspectNamesTheCapExactly(t *testing.T) {
 	}
 }
 
-// A cap of zero is no cap of this package's own. What stays refused is
+// Caps of zero are no cap of this package's own. What stays refused is
 // the size excelize cannot add up, which is not a matter of policy.
 func TestInspectWithoutACap(t *testing.T) {
 	old := MaxUnzippedBytes
 	testutil.Set(t, &MaxUnzippedBytes, 0)
+	testutil.Set(t, &MaxUnzippedRatio, 0)
 
 	over := declaring(t, uint64(old)+1)
 	if _, err := inspect(
@@ -203,6 +207,42 @@ func TestInspectWithoutACap(t *testing.T) {
 	if !errors.Is(err, ErrTooLarge) {
 		t.Errorf("a size no int64 holds answered %v, want ErrTooLarge",
 			err)
+	}
+}
+
+// The sum of the declared sizes is held against MaxUnzippedRatio times
+// the archive's own size, when that is below MaxUnzippedBytes: at it a
+// workbook passes, and one byte over it is refused, naming the ratio. A
+// declared size under 4 GiB does not change the archive's length, so
+// one built declaring nothing measures every other.
+func TestInspectHoldsTheDirectoryAgainstItsSize(t *testing.T) {
+	size := len(declaring(t, 0))
+	room := uint64(size)*uint64(MaxUnzippedRatio) - listingBytes
+	for _, c := range []struct {
+		name    string
+		size    uint64
+		refused bool
+	}{
+		{"at the ratio", room, false},
+		{"one byte over", room + 1, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			data := declaring(t, c.size)
+			if len(data) != size {
+				t.Fatalf("archive is %d bytes, want %d", len(data), size)
+			}
+			_, err := inspect(bytes.NewReader(data), int64(len(data)))
+			switch {
+			case !c.refused:
+				if err != nil {
+					t.Errorf("refused: %v", err)
+				}
+			case !errors.Is(err, ErrTooLarge) ||
+				!strings.Contains(err.Error(), "30 times its own size"):
+				t.Errorf("answered %v, want ErrTooLarge naming the "+
+					"ratio", err)
+			}
+		})
 	}
 }
 

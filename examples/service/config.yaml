@@ -2,9 +2,11 @@
 # into the typed sections of github.com/mas-ony/go-toolkit/config.
 #
 # config.New validates every section in use, then the rules no single
-# section can check (pairings across sections, and fiber.body_limit
-# against the upload size cap), and returns every problem in one error,
-# so a single restart lists everything to fix. Config.Log then writes a
+# section can check (pairings across sections, fiber.body_limit against
+# the upload size cap, notification.channels against the channels this
+# service sends on, and fiber.listen.enable_prefork against how Fiber's
+# prefork shuts down), and returns every problem in one error, so a
+# single restart lists everything to fix. Config.Log then writes a
 # "configuration source" line naming the file, noting when it was not
 # found, and one "configuration loaded" line per section with passwords,
 # tokens and secrets masked; a section not in use is shown as
@@ -34,9 +36,9 @@
 # Durations always carry a unit (30s, 5m, 8h): a bare number is read as
 # nanoseconds.
 
-# -----------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 # app — service identity, runtime environment and bind address
-# -----------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 app:
   # Service name. Required.
   #
@@ -115,9 +117,9 @@ app:
   # binary embeds time/tzdata.
   location: Asia/Jakarta
 
-# -----------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 # database — connection, table naming and connection pool
-# -----------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 database:
   # Driver. mssql and sqlserver select the same SQL Server driver. Case
   # and surrounding spaces are ignored.
@@ -215,7 +217,7 @@ database:
   # from a private network segment.
   #
   # Allowed values: disable | false | true | strict
-  encrypt: "disable"
+  encrypt: disable
 
   # Most open connections, in use plus idle; this is also the ceiling on
   # concurrent queries. 0 means unlimited, and an ABSENT key reads as 0,
@@ -223,8 +225,7 @@ database:
   # server's own connection limit becomes the bottleneck; too low and
   # requests queue inside database/sql with no error, only latency.
   #
-  # The cap is per process: preforking multiplies it by the worker count
-  # (see fiber.listen.enable_prefork).
+  # The cap is per process: each replica opens a pool of its own.
   max_open_conns: 25
 
   # Idle connections kept for reuse. At most max_open_conns when that is
@@ -249,31 +250,31 @@ database:
   # flow after 4 minutes, an AWS NAT gateway after 350 seconds.
   conn_max_idle_time: 3m
 
-# -----------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 # notification — which channels send notifications, and how
-# -----------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 notification:
-  # Channels in use: any of whatsapp, email and telegram, or none. Case and
-  # surrounding spaces are ignored; any other name is refused at startup,
-  # since a misspelled channel would never send and nothing would say so.
+  # Channels in use: whatsapp, or none. Case and surrounding spaces are
+  # ignored. email and telegram are channels the toolkit knows, but this
+  # service wires no sender for either, so startup refuses them; their
+  # sections below show the keys for a service that does. Any other name
+  # is refused too, since a misspelled channel would never send and
+  # nothing would say so.
   #
   # Each channel is configured by the section named after it, below. A
-  # listed channel has its section validated even if the section is
-  # absent; an unlisted one has its section skipped even if present, and
-  # marked inactive in the startup log. Switching a channel off is
-  # therefore one word here, and its section can stay.
+  # listed channel has its section validated even if absent; unlisted, it is
+  # skipped even if present, and marked inactive in the startup log. Switching
+  # a channel off is therefore one word here, and its section can stay.
   #
-  # As written the list is empty, so nothing is sent and all three
-  # sections below are inactive. An absent key means the same. From the
-  # environment: NOTIFICATION_CHANNELS=whatsapp,email,telegram
+  # An absent key, or [], sends nothing. From the environment:
+  # NOTIFICATION_CHANNELS=whatsapp
   #
-  # Allowed values: [] or a list of whatsapp, email and telegram, in any
-  # order, for example [whatsapp, telegram]
+  # Allowed values: [] or [whatsapp]
   channels: []
 
-  # ---------------------------------------------------------------------------
+  # ----------------------------------------------------------------------------
   # whatsapp — how WhatsApp notifications are sent
-  # ---------------------------------------------------------------------------
+  # ----------------------------------------------------------------------------
   # Nothing here configures the WhatsApp account: the whatsapp package
   # pairs a device on its first run and keeps the session in its own
   # store.
@@ -296,9 +297,9 @@ notification:
     # starting a background send must give it one. Absent means false.
     async: true
 
-  # ---------------------------------------------------------------------------
+  # ----------------------------------------------------------------------------
   # email — the SMTP relay outgoing mail is handed to
-  # ---------------------------------------------------------------------------
+  # ----------------------------------------------------------------------------
   email:
     # Relay hostname. Required. Under starttls and implicit it is also the
     # name the relay's certificate must be issued for, so an IP address
@@ -361,9 +362,9 @@ notification:
     # for the trade. timeout bounds the send in both modes.
     async: true
 
-  # ---------------------------------------------------------------------------
+  # ----------------------------------------------------------------------------
   # telegram — the bot Telegram notifications are sent as
-  # ---------------------------------------------------------------------------
+  # ----------------------------------------------------------------------------
   telegram:
     # The bot's token, as BotFather issues it: the bot's numeric id, a
     # colon, then the secret. Required. Leave it blank here and supply it
@@ -392,24 +393,25 @@ notification:
     # for the trade. timeout bounds the send in both modes.
     async: true
 
-# -----------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 # fiber — HTTP server settings, then the middleware sections nested in it
-# -----------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 fiber:
-  # Largest request body accepted, in bytes; a larger one is answered 413.
+  # Largest request body accepted, in bytes; a larger one is answered 413
+  # before any handler runs.
   #
   # It bounds the whole multipart request, not just the file inside it,
   # so config.New requires at least fileutil.MaxFileBytes plus 1 MiB of
   # envelope (boundaries, part headers, other form fields). Keeping this
-  # the looser of the two lets the handler refuse an oversized file with
-  # a message naming the limit, instead of Fiber's generic 413.
+  # the looser of the two lets the handler, not Fiber's generic 413,
+  # refuse a file just over the cap, with a message naming the limit.
   #
   # That floor fits one multipart file per request. A route taking
   # several files in one body needs room for all of them, since a body
   # over the limit is refused whole. A file sent as base64 inside a JSON
   # body is a third larger than the file itself, so a 20 MiB file needs
-  # about 27 MiB here, plus the JSON around it. Nothing checks either:
-  # a service with such a route sizes this by hand.
+  # about 27 MiB here, plus the JSON around it. config.New checks
+  # neither: a service with such a route sizes this by hand.
   #
   # fileutil.MaxFileBytes is set in code, not here. It keeps fileutil's
   # default of 20 MiB unless main assigns another value before
@@ -476,10 +478,11 @@ fiber:
 
   # Must stay false; true is refused at startup. It makes fasthttp reject
   # every method except GET and HEAD while reading the request, before
-  # routing, so every write route would answer a well-formed 405 with
-  # nothing naming this key, while enable_print_routes still listed them.
-  # Narrowing request_methods to match does not help: registering a PUT
-  # route would then panic. It suits only a read-only mirror or cache.
+  # routing and before any middleware, so every write route would answer
+  # a well-formed 405 with nothing naming this key, while
+  # enable_print_routes still listed them. Narrowing request_methods to
+  # match does not help: registering a PUT route would then panic. It
+  # suits only a read-only mirror or cache.
   get_only: false
 
   # How long a keep-alive connection may sit idle between requests. 0
@@ -657,9 +660,9 @@ fiber:
   # positive value, such as read_timeout's 60s, releases it.
   write_timeout: 60s
 
-  # ---------------------------------------------------------------------------
+  # ----------------------------------------------------------------------------
   # auth — authentication mode
-  # ---------------------------------------------------------------------------
+  # ----------------------------------------------------------------------------
   # One key chooses the mechanism for every protected route, and with it
   # which of fiber.session and fiber.jwt is validated and used; the other
   # is skipped even when present.
@@ -674,10 +677,9 @@ fiber:
   #            domain. The session middleware is not registered at all.
   #
   # Optional. Left out, or empty, it selects no authentication mechanism:
-  # fiber.session and fiber.jwt are both skipped, and preforking is
-  # allowed. Set it for any service with routes to protect. The
-  # environment cannot switch a mode set here off, because an empty
-  # FIBER_AUTH_MODE is not a value: delete the key instead.
+  # fiber.session and fiber.jwt are both skipped. Set it for any service
+  # with routes to protect. The environment cannot switch a mode set here
+  # off, because an empty FIBER_AUTH_MODE is not a value.
   #
   # Matched exactly: "Session" or "JWT" is refused, and so is "none".
   #
@@ -685,9 +687,9 @@ fiber:
   auth:
     mode: ""
 
-  # ---------------------------------------------------------------------------
+  # ----------------------------------------------------------------------------
   # jwt — token settings, used only when fiber.auth.mode is jwt
-  # ---------------------------------------------------------------------------
+  # ----------------------------------------------------------------------------
   jwt:
     # HMAC-SHA256 signing key, at least 32 bytes. Anyone holding it can
     # forge a valid token for any user, so it belongs with the database
@@ -701,16 +703,16 @@ fiber:
     # How long a token stays valid after it is issued; after that the
     # client has to log in again. Required, and at least 1s. Shorter is
     # safer and longer is more convenient; 15m to 24h is the usual range.
-    # Write a unit, e.g. "8h", or "168h" for 7 days.
+    # Write a unit, e.g. "8h", or "168h" for 7 days. A logout does not
+    # end a token early: it stays valid until it expires.
     expiry: 24h
 
-  # ---------------------------------------------------------------------------
+  # ----------------------------------------------------------------------------
   # session — cookie sessions, used only when fiber.auth.mode is session
-  # ---------------------------------------------------------------------------
-  # Sessions live in process memory: a restart logs everyone out, replicas
-  # do not share them, and preforking is refused because each worker
-  # would hold its own store. The cookie is named session_id; the name is
-  # not configurable here.
+  # ----------------------------------------------------------------------------
+  # Sessions live in process memory: a restart logs everyone out, and
+  # replicas do not share them. The cookie is named session_id; the name
+  # is not configurable here.
   session:
     # Hard ceiling on a session's life, however active it is. Required,
     # and at least 1s: zero or a negative value would let a continuously
@@ -769,9 +771,9 @@ fiber:
     # middleware's own 30m; at least 1s, and at most absolute_timeout.
     idle_timeout: 30m
 
-  # ---------------------------------------------------------------------------
+  # ----------------------------------------------------------------------------
   # client — outbound HTTP client
-  # ---------------------------------------------------------------------------
+  # ----------------------------------------------------------------------------
   # Settings for an outbound client built with httpclient.New. The section
   # may be left out; once any key of it is supplied, from this file or the
   # environment, all of it is validated.
@@ -819,16 +821,15 @@ fiber:
     # whether it is set.
     token: ""
 
-  # ---------------------------------------------------------------------------
+  # ----------------------------------------------------------------------------
   # limiter — per-client rate limit, applied before every route
-  # ---------------------------------------------------------------------------
+  # ----------------------------------------------------------------------------
   # Clients are told apart by c.IP(). Behind a gateway without trust_proxy
   # that is the gateway's address, so every client shares one quota.
   # Counters live in process memory: a restart resets them, and each
-  # replica or prefork worker counts separately, so the service-wide
-  # ceiling is max times the number of processes. Health and readiness
-  # probes are counted too, so a max low enough for them to reach can
-  # take a replica out of rotation.
+  # replica counts separately, so the service-wide ceiling is max times
+  # the number of replicas. Health and readiness probes are counted too,
+  # so a max low enough for them to reach can take a replica out of rotation.
   limiter:
     # true omits the rate-limit headers: X-RateLimit-Limit, -Remaining and
     # -Reset on allowed requests, Retry-After on a 429. That hides the
@@ -892,9 +893,9 @@ fiber:
     # Allowed values: fixed | sliding
     strategy: sliding
 
-  # ---------------------------------------------------------------------------
+  # ----------------------------------------------------------------------------
   # listen — listener, TLS, shutdown and prefork
-  # ---------------------------------------------------------------------------
+  # ----------------------------------------------------------------------------
   listen:
     # CA certificate used to verify client certificates (mutual TLS).
     # Empty accepts clients without one. Meaningful only together with
@@ -919,18 +920,13 @@ fiber:
     # "configuration loaded" log line either way.
     disable_startup_message: false
 
-    # true forks one worker process per CPU core, sharing the port through
-    # SO_REUSEPORT. Each worker is a full copy of the service, so:
-    #   - It is refused while fiber.auth.mode is session: every worker has
-    #     its own in-memory session store, so a request landing on another
-    #     worker arrives logged out.
-    #   - database.max_open_conns applies per worker: 25 on an 8-core host
-    #     allows 200 connections. Divide it by the core count first.
-    #   - Rate-limit counters are per worker too, multiplying the quota.
-    #   - listener_network must be tcp4 or tcp6.
-    #   - systemd or Docker must send SIGTERM to the whole process group,
-    #     or the workers are killed outright while the parent drains.
-    #   - The prefork_* keys below need setting in the same change.
+    # Must be false: startup refuses true. Prefork forks one worker
+    # process per CPU core, and a preforked server cannot drain on
+    # shutdown: in a container only the master receives SIGTERM, so the
+    # workers are never told to stop, and the master respawns every
+    # worker that exits, a drained one included. Scale with replicas
+    # instead. The prefork_* keys below are read only under prefork, so
+    # they do nothing here, though their values are still checked.
     enable_prefork: false
 
     # true prints every registered route at startup. Handy in development,
@@ -958,7 +954,7 @@ fiber:
     # Fiber's 10s default, and so is anything under 1s: a bare number is
     # nanoseconds and would make shutdown instant. Size it above the
     # slowest request (usually an upload) and below the orchestrator's kill
-    # deadline (30s by default on Kubernetes).
+    # deadline.
     shutdown_timeout: 10s
 
     # Oldest TLS version accepted, as a number: 771 is TLS 1.2, 772 is TLS
@@ -1013,9 +1009,9 @@ fiber:
     # Windows, where workers are killed outright.
     prefork_shutdown_grace_period: 15s
 
-  # ---------------------------------------------------------------------------
+  # ----------------------------------------------------------------------------
   # recover — panic recovery in handlers
-  # ---------------------------------------------------------------------------
+  # ----------------------------------------------------------------------------
   recover:
     # Whether a recovered panic is logged with its stack trace. Panics are
     # caught and answered 500 either way. With false, the request's log
@@ -1024,9 +1020,9 @@ fiber:
     # log, per panic, on a path that should never run.
     enable_stack_trace: true
 
-  # ---------------------------------------------------------------------------
+  # ----------------------------------------------------------------------------
   # requestid — per-request correlation id
-  # ---------------------------------------------------------------------------
+  # ----------------------------------------------------------------------------
   requestid:
     # Header carrying the id, in both directions. Required, and it must be
     # a valid header name: letters, digits and !#$%&'*+-.^_`|~ only.
@@ -1046,9 +1042,9 @@ fiber:
     # false, so startup refuses it rather than depend on that key.
     header: X-Request-ID
 
-  # ---------------------------------------------------------------------------
+  # ----------------------------------------------------------------------------
   # zerolog — structured request log, one line per request
-  # ---------------------------------------------------------------------------
+  # ----------------------------------------------------------------------------
   zerolog:
     # Fields on each request line, in this order. Required and non-empty;
     # both are refused because the middleware would silently log its own

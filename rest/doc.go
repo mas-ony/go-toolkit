@@ -59,8 +59,8 @@
 // with the request's method and path, and never sent to the client: this
 // is the HTTP layer that the crud documentation says logs a failure where
 // it answers 500. A body that does not decode, a refused caller and a
-// key already stored are logged at warn level, the refusal with the
-// caller's id when Base.Caller is set and the key with the server's
+// row the table refused are logged at warn level, the refusal with the
+// caller's id when Base.Caller is set and the row with the server's
 // message. A 404 is not logged.
 //
 // sql.ErrNoRows from a service, a write that matched no row, answers 404
@@ -68,7 +68,10 @@
 // table already holds, which database.Duplicate reads, answers 409
 // "<entity> already exists": a row whose key the client chose, or a
 // value a unique index holds once, is the request's mistake rather than
-// a failure of the server.
+// a failure of the server. Any other row the table refuses, which
+// database.Rejected reads, answers 422 "<entity> was rejected" for the
+// same reason: a value its column cannot hold, a foreign key or CHECK
+// the row breaks, or a delete of a row others still point at.
 //
 // # Writes are guarded before the body is read
 //

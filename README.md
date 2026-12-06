@@ -41,7 +41,7 @@ go get github.com/mas-ony/go-toolkit
 | `request`    | Fiber route and query parameter helpers            |
 | `response`   | The JSON envelope every handler returns            |
 | `rest`       | Fiber handlers over a `crud.ServiceOf`, any key    |
-| `server`     | Error, panic and rate-limit handlers for Fiber     |
+| `server`     | Error, panic, rate-limit and deadline handlers     |
 | `telegram`   | Sends text or documents as a Telegram bot          |
 | `whatsapp`   | Pairs a device and sends text or documents         |
 | `xlsx`       | Reads a workbook against an expected layout        |
@@ -160,6 +160,7 @@ app.Use(requestid.New(*cfg.RequestID.Config))
 app.Use(fiberrecover.New(cfg.Recover.WithStackTraceHandler(
     server.StackTraceHandler(log, field))))
 app.Use(limiter.New(*cfg.Limiter.Config))
+app.Use(server.Deadline(30 * time.Second))
 ```
 
 ### Environment spelling
@@ -474,7 +475,7 @@ match on `sql.ErrNoRows`.
 ### Transactions
 
 ```go
-err := database.WithTx(db, func(tx *sqlx.Tx) error {
+err := database.WithTxContext(ctx, db, nil, func(tx *sqlx.Tx) error {
     if err := repoA.WithTx(tx).Delete(ctx, id); err != nil {
         return err
     }
@@ -482,9 +483,13 @@ err := database.WithTx(db, func(tx *sqlx.Tx) error {
 })
 ```
 
-`WithTxContext` is the same with an explicit context and isolation level.
-The context governs the whole transaction lifetime, not just the `BEGIN`
-round trip, so a cancelled request releases its row locks immediately.
+Pass the request's context; the options set the isolation level, nil
+for the server's default. `WithTx` is the deprecated form without a
+context. The context governs the whole transaction lifetime, not just
+the `BEGIN` round trip, so a context that ends rolls the transaction
+back and releases its row locks at once. Fiber's request context never
+ends, a client that hangs up included, so give it a deadline with
+[`server.Deadline`](#server).
 
 Neither nests. Calling one inside `fn` checks out a second connection,
 which then waits on the locks the first still holds until the lock
@@ -680,6 +685,12 @@ record of the 413.
 
 `StackTraceHandler` logs a recovered panic with its stack; the recover
 middleware calls it only under `fiber.recover.enable_stack_trace`.
+`Deadline` gives every request a context that ends after the time it is
+given, and when the handler returns. Fiber's own request context never
+ends, even when the client hangs up, so without it a query, a wait for a
+free connection or an `httpclient` call runs as long as the other side
+takes. Mount it before the routes; an async `notify.Run` drops the
+deadline, as it drops the request's cancellation.
 `LimitReached` goes on the copy of the limiter's config and answers a
 client over its quota with a 429 in the same envelope, where the
 limiter's own default is plain text; the `Retry-After` header is kept.
@@ -728,13 +739,17 @@ read it.
 
 Every failure is returned as a `*fiber.Error` for `server.ErrorHandler`
 to render. A service's `sql.ErrNoRows` answers 404, a key the table
-already holds 409 `<entity> already exists`, and any other error a 500
+already holds 409 `<entity> already exists`, any other row the table
+refuses (a value its column cannot hold, a foreign key or CHECK it
+breaks, a delete of a row others still point at) 422 `<entity> was
+rejected`, and any other error a 500
 whose message names what failed while the cause is logged here, once.
 `Fetch` reads one row for an endpoint of a handler's own, by an id or by
 a key of any other type, and refuses a missing one as GET `/:id` does.
 `Guard`, which `RequireOwner` builds for a key of any type, runs before
 PUT and DELETE touch the row, and before PUT reads its body. `BatchRows`
-and `CreateBatch` serve a `POST /batch` whose rows share one parent.
+and `CreateBatch` serve a `POST /batch` whose rows share one parent, at
+most `MaxBatchItems` of them, 500 unless a service sets another.
 
 ### httpclient
 
@@ -863,14 +878,16 @@ if err := wb.VerifyHeaders(cols); err != nil {
 The workbook is checked before it is read: content that is no ZIP
 archive or lists no sheet is refused, and so is one whose ZIP directory
 alone says it would expand past `MaxUnzippedBytes`, a variable set to
-1 GiB. After the rows are read they are held against the sheet's XML,
-because excelize takes the first fault in it for the end of the sheet and
-would hand back the rows above it as all there is. The sheet is kept as
-the text of its cells, and opening it never asks excelize for its model
-of every cell, which is what lets a large export be read at all;
-`Hyperlink` and `Link` do ask for that model, on first use. `HasMacros`
-reports a VBA project for a caller with a policy on them, and `Unescape`
-decodes the `_x000D_` escapes some writers leave in a cell.
+1 GiB, or past `MaxUnzippedRatio` times its own size, 30, which keeps a
+small upload from asking for minutes of work. After the rows are read
+they are held against the sheet's XML, because excelize takes the first
+fault in it for the end of the sheet and would hand back the rows above
+it as all there is. The sheet is kept as the text of its cells, and
+opening it never asks excelize for its model of every cell, which is
+what lets a large export be read at all; `Hyperlink` and `Link` do ask
+for that model, on first use. `HasMacros` reports a VBA project for a
+caller with a policy on them, and `Unescape` decodes the `_x000D_`
+escapes some writers leave in a cell.
 
 ### importer
 
@@ -1282,7 +1299,7 @@ racing — the ones a unit test would have to assume rather than assert.
   value of its type.
 - **Startup state is set once, at startup.** The SQL grammar and table
   prefix, the paging defaults, the upload limits and allowlist, the
-  workbook size cap, and the import registry are process-wide. Most are
+  workbook size caps, and the import registry are process-wide. Most are
   plain variables read without synchronisation, so changing one while
   requests are in flight is a data race; `SetDialect` and the allowlist
   are synchronised, and changing them mid-flight is merely a bug.
