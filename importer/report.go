@@ -5,7 +5,6 @@ import (
 	"encoding/csv"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -93,7 +92,7 @@ func PrintSummary(
 	fmt.Fprintln(w)
 }
 
-// WriteReport writes one CSV line per workbook row.
+// WriteReport writes one CSV line per workbook row to w.
 //
 // The row number comes first so a reviewer can go straight to the cell in
 // the spreadsheet, and the notes are joined into one field because their
@@ -105,23 +104,20 @@ func PrintSummary(
 // and notes come from the workbook's own cells, so a report from a
 // workbook of uncertain origin deserves the same care as the workbook.
 //
-// # Keep this file
+// # Open the file before the import, and keep it
 //
 // For a dataset that cannot match a row on a re-run — one whose Caveat
 // says so — the id column here is the ONLY record of what the run
 // created, and the only way to correct one of those rows afterwards is to
 // address it by that id. A run without -report leaves nothing behind but
 // the log.
-func WriteReport(path string, ds Dataset, outcomes []Outcome) error {
+//
+// So w is a writer and not a path. A command opens its file before
+// Execute, where a path that cannot be written costs nothing, and with
+// os.O_EXCL, so that a second run does not replace the report of the first.
+func WriteReport(w io.Writer, ds Dataset, outcomes []Outcome) error {
 	shape := ds.Report()
-
-	f, err := os.Create(path)
-	if err != nil {
-		return fmt.Errorf("creating %s: %w", path, err)
-	}
-	defer func() { _ = f.Close() }()
-
-	w := csv.NewWriter(f)
+	out := csv.NewWriter(w)
 
 	// A column the dataset leaves unnamed gets a fallback name, so the CSV
 	// carries a named header rather than a blank cell an importer
@@ -133,7 +129,7 @@ func WriteReport(path string, ds Dataset, outcomes []Outcome) error {
 		cmp.Or(shape.ID, "id"))
 	header = append(header, shape.Fields...)
 	header = append(header, "notes")
-	if err := w.Write(header); err != nil {
+	if err := out.Write(header); err != nil {
 		return err
 	}
 
@@ -148,14 +144,11 @@ func WriteReport(path string, ds Dataset, outcomes []Outcome) error {
 		}
 		record[len(record)-1] = strings.Join(o.Notes, "; ")
 
-		if err := w.Write(record); err != nil {
+		if err := out.Write(record); err != nil {
 			return err
 		}
 	}
 
-	w.Flush()
-	if err := w.Error(); err != nil {
-		return err
-	}
-	return f.Close()
+	out.Flush()
+	return out.Error()
 }

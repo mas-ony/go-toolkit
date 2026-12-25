@@ -10,15 +10,17 @@
 // embeds BaseRepo in its repository, and writes by hand only what a
 // TableSpec cannot describe, with the same builders.
 //
-// # Four files, two layers
+// # Six files, two layers
 //
-// table.go describes a table. repo.go and query.go are the repository
-// layer: BaseRepo with the statements it derives from a TableSpec, and the
-// Query a repository's own Read assembles and Fetch runs. service.go is
-// the service layer: BaseServiceOf, which implements ServiceOf over any
-// RepositoryOf, BaseService, which is BaseServiceOf for a key the
-// database generates, and Unpack, FirstOf and CreateEach, the three steps
-// a hand-written service method repeats.
+// table.go describes a table. repo.go, query.go and scalar.go are the
+// repository layer: BaseRepo with the statements it derives from a
+// TableSpec, the Query a repository's own Read assembles and Fetch runs,
+// and GetInt, Count and Max, which read one integer. service.go and
+// batch.go are the service layer: BaseServiceOf, which implements
+// ServiceOf over any RepositoryOf, BaseService, which is BaseServiceOf for
+// a key the database generates, Unpack, FirstOf and CreateEach, the three
+// steps a hand-written service method repeats, and CreateAll, which
+// inserts a batch in one transaction through any Batch.
 //
 // # The repository shape
 //
@@ -103,7 +105,8 @@
 //	written columns    TableSpec.Key, Writable, Updatable, Stamps,
 //	                   Patchable and PatchStamps
 //	SELECT list        TableSpec.Cols, through database.SelectClause
-//	ORDER BY           TableSpec.SortCols, through database.SortClause
+//	ORDER BY           TableSpec.SortCols and Key, through
+//	                   database.SortClause
 //	search columns     TableSpec.SearchCols, as database.LikePredicate
 //	joins and filters  the text a repository hands the join and And
 //	                   helpers
@@ -200,9 +203,10 @@
 //	go test -tags integration -run Integration ./crud
 //
 // What only it can show is that each engine accepts the statements as
-// written, a reserved column name included, that a stamp left NULL takes
-// the server's clock, a patch's as well, and that RequireOneRow counts
-// the rows an UPDATE matched under ClientFoundRows and the rows it
-// changed without it. Its tables are created and dropped by the tests,
-// so the DSNs must point at a scratch database.
+// written, a reserved column name included, that pages of equal rows hold
+// each row once, that a stamp left NULL takes the server's clock, a
+// patch's as well, and that RequireOneRow counts the rows an UPDATE
+// matched under ClientFoundRows and the rows it changed without it. Its
+// tables are created and dropped by the tests, so the DSNs must point at
+// a scratch database.
 package crud

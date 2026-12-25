@@ -4,9 +4,9 @@ package config
 //
 // What the section promises: the section is optional, a stated base URL is
 // one httpclient.New accepts, no message or log line carries a credential
-// written into it, retries cannot be negative, every no-retry entry is a
-// method the client could send, and the log line tells the three no-retry
-// settings apart.
+// written into it, a digest login is complete and alone, retries cannot be
+// negative, every no-retry entry is a method the client could send, and
+// the log line tells the three no-retry settings apart.
 
 import (
 	"strings"
@@ -53,7 +53,36 @@ func TestClientValidate(t *testing.T) {
 		// forgiving comparison in this section.
 		{"lower-case methods are accepted", map[string]any{
 			"fiber.client.no_retry_methods": "post,put"}, ""},
+		// A digest login is both halves or neither, and never beside a
+		// bearer token.
+		{"a digest login", map[string]any{
+			"fiber.client.username": "admin",
+			"fiber.client.password": "pw"}, ""},
+		{"a username alone", map[string]any{
+			"fiber.client.username": "admin"}, "go together"},
+		{"a password alone", map[string]any{
+			"fiber.client.password": "pw"}, "go together"},
+		{"a token and a digest login", map[string]any{
+			"fiber.client.token":    "t",
+			"fiber.client.username": "admin",
+			"fiber.client.password": "pw"}, "two credentials"},
 	})
+}
+
+// The username is printed and the password only reported as set, so the
+// startup line shows which account a device refused without carrying the
+// secret.
+func TestClientStringShowsTheUsernameNotThePassword(t *testing.T) {
+	t.Parallel()
+	got := (&ClientConfig{Username: "admin", Password: "hunter2"}).String()
+	if !strings.Contains(got, "Username=admin Password=(set)") ||
+		strings.Contains(got, "hunter2") {
+		t.Errorf("String = %q", got)
+	}
+	got = (&ClientConfig{}).String()
+	if !strings.Contains(got, "Username=(none) Password=(none)") {
+		t.Errorf("String of an empty section = %q", got)
+	}
 }
 
 // No message and no log line carries a credential written into the base

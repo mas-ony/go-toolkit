@@ -8,7 +8,6 @@ package xlsx
 // directory or contention is in workbook_integration_test.go.
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -304,7 +303,7 @@ func TestCaptionResolvesThroughAMergeDownTheHeader(t *testing.T) {
 // A merged range is the same block from whichever corner it is written,
 // and a reference that names no range is passed over.
 func TestMergedRangesReadsARangeFromEitherCorner(t *testing.T) {
-	rows := [][]string{{"", "Lokasi"}}
+	rows := [][]gridCell{{{2, "Lokasi"}}}
 	got := mergedRanges([]string{"D1:B1", "B2", "1B:2C"}, rows)
 	if len(got) != 1 {
 		t.Fatalf("%d blocks were read, want the one range", len(got))
@@ -370,26 +369,11 @@ func TestARowOfSpacesIsBlank(t *testing.T) {
 }
 
 // A row can be in a sheet's XML and hold nothing: a height set on it, or
-// a style. One that comes after the data is the last row the XML
-// declares, and the reading reaches it, so the sheet is not cut short.
-// The grid still ends with the last row that holds anything.
-func TestARowHoldingNothingIsNoTruncation(t *testing.T) {
-	book := xlsxtest.WorkbookBytes(t, func(t *testing.T, f *excelize.File) {
-		fillFixture(t, f)
-		if err := f.SetRowHeight(xlsxtest.Sheet, 20, 30); err != nil {
-			t.Fatal(err)
-		}
-	})
-
-	// The premise: row 20 is the last row of the XML.
-	arc, err := inspect(bytes.NewReader(book), int64(len(book)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if last, _, err := arc.scan(xlsxtest.Sheet); err != nil || last != 20 {
-		t.Fatalf("the sheet's XML ends with row %d (%v), want 20",
-			last, err)
-	}
+// a style. One that comes after the data is no row of the grid, which ends
+// with the last row that holds anything.
+func TestTheGridEndsWithTheLastFilledRow(t *testing.T) {
+	book := replaced(t, fixtureBytes(t), sheetXML, "</sheetData>",
+		`<row r="20" ht="30"><c r="B20" s="1"/></row></sheetData>`)
 
 	wb := openBytes(t, book, fixtureLayout())
 	if got := wb.RowCount(); got != 12 {
@@ -420,8 +404,8 @@ func TestLastDataRowHonoursLayout(t *testing.T) {
 	}
 }
 
-// Excelize trims trailing empty cells, so a short row is the ordinary
-// case: asking it for a column it does not reach must answer rather than
+// An empty cell is not kept, so asking for one is the ordinary case, and a
+// row or a column outside the sheet has to answer the same way rather than
 // panic.
 func TestCellOutsideTheSheetIsEmpty(t *testing.T) {
 	wb := openFixture(t, fixtureLayout())
@@ -432,7 +416,7 @@ func TestCellOutsideTheSheetIsEmpty(t *testing.T) {
 	}{
 		{0, "B"},            // before the first row
 		{9999, "B"},         // past the last
-		{9, "XFD"},          // past the end of a short row
+		{9, "XFD"},          // past the last filled cell of its row
 		{9, "not a column"}, // not a column name at all
 	}
 	for _, c := range cases {
@@ -802,30 +786,34 @@ func TestColumnsFromA(t *testing.T) {
 	}
 }
 
-// A cell holding what the cell above it holds shares its text, so a
-// report that repeats most of a row from the row above costs the text
-// once. Nothing else would notice the sharing go, which is why it is
-// held here: excelize hands each shared string over as text of its own,
-// so without it the two cells below are equal and apart.
+// A text is held once however many cells show it, and a value stored in
+// the cell itself, a number or a program's own string, once for a run of
+// them down a column, so a report that repeats most of a row from the row
+// above costs the text once. Nothing else would notice the sharing go: the
+// cells would be equal and apart.
 func TestRepeatedTextIsShared(t *testing.T) {
 	book := xlsxtest.WorkbookBytes(t, func(t *testing.T, f *excelize.File) {
-		for _, cell := range []string{"A1", "A2", "A3"} {
-			xlsxtest.SetCell(t, f, cell,
-				strings.Repeat("Dinas Pendidikan ", 4))
+		text := strings.Repeat("Dinas Pendidikan ", 4)
+		for cell, value := range map[string]any{
+			"A1": text, "A2": text, "D9": text, "A3": "lain",
+			"B1": 510201010024, "B2": 510201010024,
+		} {
+			xlsxtest.SetCell(t, f, cell, value)
 		}
-		xlsxtest.SetCell(t, f, "A4", "lain")
 	})
 
 	wb := openBytes(t, book, Layout{HeaderRow: 1, FirstRow: 2})
-	first, second, third := wb.Cell(1, "A"), wb.Cell(2, "A"),
-		wb.Cell(3, "A")
-	if first != second || second != third {
-		t.Fatalf("the cells read %q, %q and %q", first, second, third)
-	}
-	if unsafe.StringData(first) != unsafe.StringData(second) ||
-		unsafe.StringData(second) != unsafe.StringData(third) {
-		t.Error("equal cells in one column, one under the other, " +
-			"hold their text apart")
+	for _, c := range []struct{ name, one, other string }{
+		{"one text in two rows", wb.Cell(1, "A"), wb.Cell(2, "A")},
+		{"one text in two columns", wb.Cell(1, "A"), wb.Cell(9, "D")},
+		{"a number under itself", wb.Cell(1, "B"), wb.Cell(2, "B")},
+	} {
+		if c.one == "" || c.one != c.other {
+			t.Errorf("%s: the cells read %q and %q", c.name, c.one, c.other)
+		}
+		if unsafe.StringData(c.one) != unsafe.StringData(c.other) {
+			t.Errorf("%s: equal cells hold their text apart", c.name)
+		}
 	}
 }
 

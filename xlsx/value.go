@@ -115,6 +115,11 @@ var scientific = regexp.MustCompile(
 var dotGrouped = regexp.MustCompile(
 	`^-?([0-9]{1,3}(\.[0-9]{3})+|[0-9]+)(,[0-9]+)?$`)
 
+// minusSigns turns the minus signs that are characters of their own, the
+// mathematical minus and the en dash, into the hyphen a number is parsed
+// with.
+var minusSigns = strings.NewReplacer("−", "-", "–", "-")
+
 // ooxmlEscape matches the form a character takes in a workbook's XML
 // when it cannot appear there as itself: _x000D_ for a carriage return.
 var ooxmlEscape = regexp.MustCompile(`_x[0-9A-Fa-f]{4}_`)
@@ -231,11 +236,11 @@ func Trim(s string) string {
 // carriage return and a line feed, the Windows line break, is stored as
 // "_x000D_" followed by a line feed.
 //
-// Excelize decodes these in a shared or an inline string, and leaves
-// them in a cell stored as a plain string value, the form a program
-// that writes its cells directly tends to produce. A cell does not say
-// which kind it was, so the choice is the caller's: wrap the text
-// columns of a sheet that shows the escapes, and leave the rest alone.
+// Open decodes these in a shared or an inline string, and leaves them in
+// a cell stored as a plain string value, the form a program that writes
+// its cells directly tends to produce. A cell does not say which kind it
+// was, so the choice is the caller's: wrap the text columns of a sheet
+// that shows the escapes, and leave the rest alone.
 // The one case that reads wrong for it is a shared string whose text
 // really is the seven characters of an escape, which arrives with them
 // intact and is decoded all the same.
@@ -415,6 +420,12 @@ func Int(s string) (*int, error) {
 // does not fit, as in "1285.5,", the closing separator is a typo and the
 // rest is read without it.
 //
+// A negative amount typed as text is written in more ways than with a
+// hyphen in front. In brackets, "(500)" or "Rp (500)", with its minus
+// behind it, "500-", or with a minus sign that is a character of its own,
+// "−500", it is -500. The hyphen of "5.000,-" is none of these, because it
+// follows the decimal comma.
+//
 // A cell that is a number in scientific notation and nothing else, 1.5E7,
 // is read in full. That is how a numeric cell arrives when the program
 // that wrote the workbook put it so, and the rule below, which stops at the
@@ -432,6 +443,7 @@ func Decimal(s string) (*decimal.Decimal, error) {
 		return nil, nil
 	}
 	orig := s
+	s = minusSigns.Replace(s)
 	if scientific.MatchString(s) {
 		d, err := decimal.NewFromString(s)
 		if err != nil || d.Exponent() < -maxExponent ||
@@ -499,12 +511,14 @@ func Decimal(s string) (*decimal.Decimal, error) {
 	// the decimal separator, with nothing behind it, so the full stop is
 	// grouping although it appears once. closing is a digit when the run
 	// ended in one.
-	run := s[start:end]
+	prefix, rest, run := s[:start], s[end:], s[start:end]
 	s = strings.TrimRight(run, ".,")
 	if s == "" || s == "-" || s == "+" {
 		return nil, notANumber(orig)
 	}
 	closing := run[len(run)-1]
+	negative := rest == ")" && strings.Contains(prefix, "(") ||
+		rest == "-" && closing >= '0' && closing <= '9'
 
 	lastDot := strings.LastIndex(s, ".")
 	lastComma := strings.LastIndex(s, ",")
@@ -545,6 +559,10 @@ func Decimal(s string) (*decimal.Decimal, error) {
 	d, err := decimal.NewFromString(s)
 	if err != nil {
 		return nil, notANumber(orig)
+	}
+	if negative {
+		// Abs first, so "(-500)" is negative once and not twice.
+		d = d.Abs().Neg()
 	}
 	return &d, nil
 }

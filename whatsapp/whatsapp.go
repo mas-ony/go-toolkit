@@ -33,17 +33,11 @@ import (
 // to the WebSocket (socket.NoiseSocket.SendFrame takes writeLock), and this
 // struct is read-only after New returns.
 //
-// It is NOT safe to call on a nil receiver, unlike the send paths of
-// *whatsmeow.Client, which return ErrClientIsNil instead of panicking — so
-// the two cannot be reasoned about together. (whatsmeow's guards are not
-// uniform either; the package documentation says which of its methods have
-// them.) A caller holding a *Service that is nil when WhatsApp is not
-// configured has to check it, and a call dispatched into a detached goroutine
-// has nobody to catch the panic when it does not.
-//
-// The trap is that the no-op paths in SendText and SendDocument survive a nil
-// receiver, because they return before reading any field. A smoke test with a
-// blank number therefore suggests the whole type is nil-safe.
+// It is also safe on a nil receiver, where SendText and SendDocument return
+// ErrNotConfigured and Disconnect does nothing. That is what lets a caller
+// keep a nil *Service when whatsapp is not among notification.channels and
+// call it unconditionally, rather than guard every call site, including one
+// in a detached goroutine where a panic would have nobody to catch it.
 type Service struct {
 	client *whatsmeow.Client
 	log    zerolog.Logger
@@ -125,6 +119,11 @@ var (
 // set up yet" apart from a store or network failure, which is the difference
 // between an expected first-run state and something broken.
 var ErrNotPaired = errors.New("whatsapp: QR window closed without pairing")
+
+// ErrNotConfigured is returned by SendText and SendDocument on a nil
+// *Service. It means whatsapp is switched off, and it is a sentinel so a
+// caller can tell that apart from a failure to deliver.
+var ErrNotConfigured = errors.New("whatsapp: not configured")
 
 // ErrInvalidPhone is returned by SendText and SendDocument for a recipient
 // that still holds something other than a digit once normalised.
@@ -455,43 +454,6 @@ func New(log zerolog.Logger) (*Service, error) {
 	return NewContext(context.Background(), log, DefaultStorePath)
 }
 
-// SendTextContext is SendText with an explicit context, which is the only
-// way to bound how long a send may take: whatsmeow's transport applies its
-// own deadlines and this package adds none.
-//
-// A cancelled context stops the send. It says nothing about DELIVERY — a
-// message whose write reached WhatsApp before the cancellation may still
-// arrive, so a caller that retries on cancellation should expect the
-// recipient to see it twice rather than not at all.
-//
-// The no-op cases are checked before the context is, so an empty recipient
-// or message returns nil even under a context that is already done. That
-// keeps "nothing to send" a single answer rather than one that depends on
-// timing.
-func (s *Service) SendTextContext(
-	ctx context.Context,
-	phone, message string,
-) error {
-	jid, ok, err := recipient(phone, message == "")
-	if err != nil || !ok {
-		return err
-	}
-
-	// SendMessage returns (types.SendResponse, error). The SendResponse
-	// contains the server-assigned message ID and timestamp, which are not
-	// needed for fire-and-forget notifications. Assign to _ to make the
-	// discard explicit.
-	_, err = s.client.SendMessage(ctx, jid, &waE2E.Message{
-		Conversation: proto.String(message),
-	})
-	if err != nil {
-		return fmt.Errorf("whatsapp: send to %s: %w", jid.User, err)
-	}
-
-	s.log.Info().Str(logfield.To, jid.User).Msg("whatsapp: message sent")
-	return nil
-}
-
 // SendText delivers a plain-text WhatsApp message to the given phone number.
 //
 // phone must be in E.164-compatible format: digits only, starting with
@@ -534,31 +496,86 @@ func (s *Service) SendTextContext(
 // suppresses the error text alone still leaves every delivered number in the
 // log.
 //
-// Safe for concurrent use, and unsafe on a nil receiver; see Service.
-func (s *Service) SendText(phone, message string) error {
-	return s.SendTextContext(context.Background(), phone, message)
+// ctx is the only way to bound how long a send may take: whatsmeow's
+// transport applies its own deadlines and this package adds none. A
+// cancelled context stops the send. It says nothing about DELIVERY — a
+// message whose write reached WhatsApp before the cancellation may still
+// arrive, so a caller that retries on cancellation should expect the
+// recipient to see it twice rather than not at all.
+//
+// The no-op cases are checked before the context is, so an empty recipient
+// or message returns nil even under a context that is already done. That
+// keeps "nothing to send" a single answer rather than one that depends on
+// timing.
+//
+// Safe for concurrent use, and on a nil receiver; see Service.
+func (s *Service) SendText(ctx context.Context, phone, message string) error {
+	if s == nil {
+		return ErrNotConfigured
+	}
+	jid, ok, err := recipient(phone, message == "")
+	if err != nil || !ok {
+		return err
+	}
+
+	// SendMessage returns (types.SendResponse, error). The SendResponse
+	// contains the server-assigned message ID and timestamp, which are not
+	// needed for fire-and-forget notifications. Assign to _ to make the
+	// discard explicit.
+	_, err = s.client.SendMessage(ctx, jid, &waE2E.Message{
+		Conversation: proto.String(message),
+	})
+	if err != nil {
+		return fmt.Errorf("whatsapp: send to %s: %w", jid.User, err)
+	}
+
+	s.log.Info().Str(logfield.To, jid.User).Msg("whatsapp: message sent")
+	return nil
 }
 
-// SendDocumentContext is SendDocument with an explicit context, and it is
-// the one this package most wants a caller to reach for.
+// SendDocument delivers a document attachment (PDF, DOCX, etc.) to the given
+// phone number, with an optional caption shown above the file in the chat.
 //
-// The upload is a network round trip proportional to the size of data, so
-// this is the slowest thing here by a wide margin. Under
-// context.Background it has no bound whatsoever; under a request's own
-// context it ends when the request does.
+// data is the raw file bytes. filename is shown to the recipient as the
+// document's name and should include the extension (e.g. "report.pdf");
+// mimetype should match the actual content type (e.g. "application/pdf").
 //
-// The context covers BOTH steps, which is what makes a cancellation
-// mid-flight ordinary rather than exceptional: an upload may complete and
-// the send that would reference it never happen, leaving encrypted bytes
-// on WhatsApp's media servers that nothing points at. Nothing here cleans
+// Sending a document is a two-step whatsmeow operation, unlike SendText's
+// single call: Upload first encrypts and uploads the bytes to WhatsApp's
+// media servers, returning the URL and keys needed to reference the blob;
+// SendMessage then sends a DocumentMessage pointing at that uploaded blob,
+// which is the actual chat message the recipient sees. Because of the upload
+// step this is noticeably slower than SendText and depends on network
+// conditions — avoid calling it on a request path that needs to return
+// quickly.
+//
+// ctx covers BOTH steps, which is what makes a cancellation mid-flight
+// ordinary rather than exceptional: an upload may complete and the send
+// that would reference it never happen, leaving encrypted bytes on
+// WhatsApp's media servers that nothing points at. Nothing here cleans
 // those up, and nothing needs to — they expire on their own and the
 // recipient never saw a message.
-func (s *Service) SendDocumentContext(
+//
+// Empty-input behaviour is NOT identical to SendText's. Both no-op on a
+// recipient that is empty once normalised, and this one also no-ops on empty
+// data. But SendText refuses an empty MESSAGE, whereas filename, mimetype and
+// caption are unchecked here: an empty filename ships FileName:"" and the
+// recipient receives a nameless attachment. That is deliberate — an empty
+// message is nothing to deliver, while a nameless document still delivers its
+// contents, and a notification that arrives badly labelled beats one that
+// silently does not arrive. A caller passing a stored filename straight
+// through should expect an empty column to reach this unchecked.
+//
+// Everything else is as described on SendText.
+func (s *Service) SendDocument(
 	ctx context.Context,
 	phone string,
 	data []byte,
 	filename, mimetype, caption string,
 ) error {
+	if s == nil {
+		return ErrNotConfigured
+	}
 	jid, ok, err := recipient(phone, len(data) == 0)
 	if err != nil || !ok {
 		return err
@@ -602,49 +619,6 @@ func (s *Service) SendDocumentContext(
 	return nil
 }
 
-// SendDocument delivers a document attachment (PDF, DOCX, etc.) to the given
-// phone number, with an optional caption shown above the file in the chat.
-//
-// data is the raw file bytes. filename is shown to the recipient as the
-// document's name and should include the extension (e.g. "report.pdf");
-// mimetype should match the actual content type (e.g. "application/pdf").
-//
-// Sending a document is a two-step whatsmeow operation, unlike SendText's
-// single call: Upload first encrypts and uploads the bytes to WhatsApp's
-// media servers, returning the URL and keys needed to reference the blob;
-// SendMessage then sends a DocumentMessage pointing at that uploaded blob,
-// which is the actual chat message the recipient sees. Because of the upload
-// step this is noticeably slower than SendText and depends on network
-// conditions — avoid calling it on a request path that needs to return
-// quickly.
-//
-// This form and SendText pass context.Background, so neither bounds how
-// long a send takes, and the only deadline is whatever whatsmeow's own
-// transport applies. SendDocumentContext is the form that can, and the one
-// to use on any path that has to return.
-//
-// Empty-input behaviour is NOT identical to SendText's. Both no-op on a
-// recipient that is empty once normalised, and this one also no-ops on empty
-// data. But SendText refuses an empty MESSAGE, whereas filename, mimetype and
-// caption are unchecked here: an empty filename ships FileName:"" and the
-// recipient receives a nameless attachment. That is deliberate — an empty
-// message is nothing to deliver, while a nameless document still delivers its
-// contents, and a notification that arrives badly labelled beats one that
-// silently does not arrive. A caller passing a stored filename straight
-// through should expect an empty column to reach this unchecked.
-//
-// Phone normalisation, the ErrInvalidPhone rejection, the error message
-// naming the recipient, and the non-nil-receiver requirement are all as
-// described on SendText.
-func (s *Service) SendDocument(
-	phone string,
-	data []byte,
-	filename, mimetype, caption string,
-) error {
-	return s.SendDocumentContext(
-		context.Background(), phone, data, filename, mimetype, caption)
-}
-
 // Disconnect gracefully closes the WhatsApp WebSocket connection.
 // Call this during application shutdown after all in-flight requests have
 // completed to ensure any pending message acknowledgements are flushed.
@@ -655,6 +629,9 @@ func (s *Service) SendDocument(
 //
 // It does not close the credential store; see the note in NewContext.
 func (s *Service) Disconnect() {
+	if s == nil {
+		return
+	}
 	s.client.Disconnect()
 	s.log.Info().Msg("whatsapp: disconnected")
 }

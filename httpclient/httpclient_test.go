@@ -468,7 +468,9 @@ func TestQueryReachesTheServer(t *testing.T) {
 }
 
 // A deadline is the caller's, and the error it produces has to be the
-// one a caller can branch on.
+// one a caller can branch on, whichever meets the deadline first, the
+// transport or the context. That changes from call to call, so each method
+// is tried a few times: one that is retried and one that is not.
 func TestContextDeadlineIsReported(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/slow", func(
@@ -479,17 +481,19 @@ func TestContextDeadlineIsReported(t *testing.T) {
 	})
 
 	c := testClient(t, mux, config.ClientConfig{Retries: 2}, Options{})
-	ctx, cancel := context.WithTimeout(
-		context.Background(), 50*time.Millisecond)
-	defer cancel()
-
-	err := c.Do(ctx, http.MethodGet, c.URL("/slow", nil),
-		nil, "", nil)
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("Do = %v, want a deadline error", err)
-	}
-	if !strings.Contains(err.Error(), "/slow") {
-		t.Errorf("error should name the call, got %q", err)
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		for range 20 {
+			ctx, cancel := context.WithTimeout(
+				context.Background(), 10*time.Millisecond)
+			err := c.Do(ctx, method, c.URL("/slow", nil), nil, "", nil)
+			cancel()
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("%s = %v, want a deadline error", method, err)
+			}
+			if !strings.Contains(err.Error(), "/slow") {
+				t.Fatalf("error should name the call, got %q", err)
+			}
+		}
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/mas-ony/go-toolkit/ptr"
@@ -19,6 +20,13 @@ type mergedRange struct {
 	minCol, minRow int
 	maxCol, maxRow int
 	value          string
+}
+
+// gridCell is one filled cell of a row: the number of its column, and its
+// text.
+type gridCell struct {
+	col  int
+	text string
 }
 
 // Layout describes where the data is in a particular workbook.
@@ -99,9 +107,11 @@ type File struct {
 	// grid below.
 	file *excelize.File
 
-	// rows is the whole sheet, read once at Open: one slice per row, each
-	// as long as its last populated cell, so a short row is the norm.
-	rows [][]string
+	// rows is the whole sheet, read once at Open: the filled cells of
+	// each row, in column order. An empty cell is not in it, which is what
+	// keeps a sheet filled in its last column alone from costing the
+	// sixteen thousand columns in front.
+	rows [][]gridCell
 
 	// merges are the sheet's merged blocks, resolved once at Open for
 	// Caption.
@@ -203,17 +213,19 @@ func hyperlinkFormulaTarget(formula string) string {
 	return strings.TrimSpace(rest[:end])
 }
 
-// cellAt returns the value at a 1-based row and column of the grid, or
-// "" when the row is short or absent.
-func cellAt(rows [][]string, row, col int) string {
+// cellAt returns the text at a 1-based row and column of the grid, or ""
+// for a cell that is not in it.
+func cellAt(rows [][]gridCell, row, col int) string {
 	if row < 1 || row > len(rows) {
 		return ""
 	}
 	cells := rows[row-1]
-	if col < 1 || col > len(cells) {
+	i, ok := slices.BinarySearchFunc(cells, col,
+		func(c gridCell, col int) int { return c.col - col })
+	if !ok {
 		return ""
 	}
-	return cells[col-1]
+	return cells[i].text
 }
 
 // mergedRanges resolves the references of a sheet's merged blocks, each
@@ -226,7 +238,7 @@ func cellAt(rows [][]string, row, col int) string {
 // cannot be read still imports correctly — the header check simply
 // reports the columns whose caption lives in a neighbouring cell, which
 // is a far better outcome than refusing to open the file.
-func mergedRanges(refs []string, rows [][]string) []mergedRange {
+func mergedRanges(refs []string, rows [][]gridCell) []mergedRange {
 	out := make([]mergedRange, 0, len(refs))
 	for _, ref := range refs {
 		from, to, ok := strings.Cut(ref, ":")
@@ -256,72 +268,15 @@ func mergedRanges(refs []string, rows [][]string) []mergedRange {
 
 // closeFailed closes a workbook that is not going to be handed out: what
 // excelize returned beside an error, which can be a workbook with
-// temporary files of its own, or one load read and then refused.
+// temporary files of its own, or one whose sheet load could not read.
 func closeFailed(f *excelize.File) {
 	if f != nil {
 		_ = f.Close()
 	}
 }
 
-// readRows reads every row of the sheet as text, and returns the grid
-// with the number of the last row the reading reached.
-//
-// It is excelize's GetRows with two differences. An error part-way down
-// the sheet is returned, where GetRows stops there and returns the rows
-// above it as the whole sheet. And a cell holding what the cell above it
-// holds shares that cell's text, which is what keeps a large report in
-// memory: such a sheet repeats most of a row from the row above, and
-// excelize hands over every cell as a string of its own.
-//
-// RawCellValue is the load-bearing option: without it excelize applies
-// the cell's number format, so a date comes back as whatever string the
-// sheet happens to display it as rather than as the serial underneath.
-func readRows(f *excelize.File, sheet string) ([][]string, int, error) {
-	it, err := f.Rows(sheet)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer func() { _ = it.Close() }()
-
-	raw := excelize.Options{RawCellValue: true}
-	var (
-		rows  [][]string
-		above []string
-	)
-	// The iterator yields every row number up to the last, a row the
-	// sheet leaves out as an empty one, so a row's place in the grid is
-	// its number.
-	for it.Next() {
-		cells, err := it.Columns(raw)
-		if err != nil {
-			return nil, 0, err
-		}
-		for i := range min(len(cells), len(above)) {
-			if cells[i] == above[i] {
-				cells[i] = above[i]
-			}
-		}
-		if len(cells) > 0 {
-			above = cells
-		}
-		rows = append(rows, cells)
-	}
-	if err := it.Error(); err != nil {
-		return nil, 0, err
-	}
-
-	// The grid ends with the last row that holds anything, as GetRows
-	// ends it.
-	reached, last := len(rows), len(rows)
-	for last > 0 && len(rows[last-1]) == 0 {
-		last--
-	}
-	return rows[:last], reached, nil
-}
-
-// load reads the sheet the layout names out of an opened workbook, and
-// holds the reading against what the archive says of that sheet. It
-// closes f when it fails.
+// load reads the sheet the layout names, from the archive f was opened
+// from. It closes f when it fails.
 func load(
 	f *excelize.File, arc *archive, layout Layout, dir string,
 ) (*File, error) {
@@ -334,20 +289,13 @@ func load(
 		layout.Sheet = names[0]
 	}
 
-	rows, reached, err := readRows(f, layout.Sheet)
+	rows, merges, err := arc.readSheet(layout.Sheet)
 	if err != nil {
 		closeFailed(f)
+		if _, ok := errors.AsType[*TruncatedError](err); ok {
+			return nil, err // it names the sheet itself
+		}
 		return nil, fmt.Errorf("reading sheet %q: %w", layout.Sheet, err)
-	}
-	last, merges, err := arc.scan(layout.Sheet)
-	if err != nil {
-		closeFailed(f)
-		return nil, fmt.Errorf("reading sheet %q: %w", layout.Sheet, err)
-	}
-	if last > reached {
-		closeFailed(f)
-		return nil, &TruncatedError{
-			Sheet: layout.Sheet, Read: reached, Last: last}
 	}
 
 	return &File{
@@ -435,15 +383,13 @@ func ColumnsFromA(captions ...string) []Column {
 // Open opens the file, resolves the sheet, and reads every row.
 //
 // The whole sheet is read into memory at once rather than handed over a
-// row at a time. What is kept of it is the text of its cells and
+// row at a time. What is kept of it is the text of its filled cells and
 // nothing else, so the cost is what the sheet holds, and it buys a much
 // simpler shape: a random-access grid the header check and the row loop
 // can both index into, with one place where a read can fail.
 //
-// The reading is held against the sheet's own XML before it is
-// returned. A sheet that could not be read to its end fails with a
-// *TruncatedError rather than coming back as its first rows; see
-// sheetScan for how that can happen and how it is told.
+// A sheet whose XML cannot be read to the end of its rows fails with a
+// *TruncatedError rather than coming back as its first rows.
 //
 // A formula cell yields its CACHED result rather than the formula text,
 // which matters for every generated column. A workbook saved by a script
@@ -452,10 +398,10 @@ func ColumnsFromA(captions ...string) []Column {
 // value in the source data.
 //
 // It fails with ErrNotWorkbook for a file that is no workbook, and with
-// ErrTooLarge for one that would expand past MaxUnzippedBytes. Both are
-// decided before excelize is handed the file: the cap on the ZIP
-// directory alone, and the sheets on the three small parts that say
-// which there are and where.
+// ErrTooLarge for one that would expand past MaxUnzippedBytes, or past
+// MaxUnzippedRatio times its own size. Both are decided before excelize
+// is handed the file: the caps on the ZIP directory alone, and the
+// sheets on the three small parts that say which there are and where.
 //
 // Every error leads with path, those two included. What is safe to show
 // whoever sent the workbook is the error errors.Is or errors.As finds
@@ -589,13 +535,12 @@ func (c Column) Matches(caption string) bool {
 // caller let it default to the first one.
 func (w *File) SheetName() string { return w.layout.Sheet }
 
-// Cell returns the value at a 1-based row and a column letter, or "" when
-// the row is short or absent.
+// Cell returns the text at a 1-based row and a column letter, or "" when
+// the cell is empty or outside the sheet.
 //
-// Short rows are the normal case, not an edge one: excelize trims
-// trailing empty cells, so a row whose last populated column is M
-// genuinely has thirteen entries and asking for Y must yield "" rather
-// than panic.
+// The two are one case here. An empty cell is not kept, whether it is
+// between two filled ones, past the last of its row or below the last row,
+// so none of them can be told from another.
 func (w *File) Cell(row int, col string) string {
 	idx, ok := ColumnIndex(col)
 	if !ok {
@@ -630,6 +575,9 @@ func (w *File) Hyperlink(row int, col string) string {
 	}
 	cell := fmt.Sprintf("%s%d", col, row)
 
+	// shortcut: excelize walks every link of the sheet on each call, 3 s
+	// for 8,000 linked rows and 13 s for 16,000; have readSheet collect
+	// them, as it does the merges, once a service imports that many.
 	ok, target, err := w.file.GetCellHyperLink(w.layout.Sheet, cell)
 	if err == nil && ok {
 		if t := strings.TrimSpace(target); t != "" {

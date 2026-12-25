@@ -173,10 +173,11 @@
 // fileutil_integration_test.go covers what a unit test cannot promise,
 // because it depends on the filesystem, the process identity, or on timing
 // rather than on this code: whether the filesystem folds case, whether a
-// concurrent reader ever observes a partial write, what happens to a
-// directory the process may not write to, and whether a file at the
-// megabyte scale survives the temp-and-rename path intact. Each skips
-// rather than fails where the environment cannot produce the precondition.
+// concurrent reader ever observes a partial write, whether an upload
+// survives a removal of its directory, what happens to a directory the
+// process may not write to, and whether a file at the megabyte scale
+// survives the temp-and-rename path intact. Each skips rather than fails
+// where the environment cannot produce the precondition.
 //
 //	go test -tags integration -run Integration ./fileutil
 //

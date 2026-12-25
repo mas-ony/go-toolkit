@@ -130,10 +130,10 @@
 // # Seven sections embed a Config of Fiber's own
 //
 // fiber, listen, session, zerolog, requestid, recover and limiter each
-// wrap the Config of what they configure, embedded as a pointer. Embedding
-// promotes the fields, so c.Max reads the limiter's own field, and it lets
-// the wrapper and the embedded struct each be nil: a nil embedded pointer
-// panics on field access rather than at the method call.
+// wrap the Config of what they configure, embedded as a pointer.
+// Embedding promotes the fields, so c.Max reads the limiter's own field,
+// and it lets the wrapper and the embedded struct each be nil: a nil
+// embedded pointer panics on field access rather than at the method call.
 //
 // So the Validate and the String of each check both pointers, and String
 // needs the second check as much as Validate does. A logger's own guard,
@@ -173,6 +173,14 @@
 // trace carries that id because recover sits inside requestid. A panic in the
 // limiter is recovered, and a rejection is logged, because the limiter sits
 // inside both.
+//
+// A service that traces mounts the otel middleware in front of all four,
+// as fiberotel.New(config.NewOtelConfig(v).Options()...). Like zerolog,
+// it answers an error from the chain itself, running the error handler
+// and returning nil, so whichever of the two sits outside sees no error.
+// Outside, otel still reads the status the handler set; inside, it would
+// leave zerolog's lines without their error field. hcaptcha is not part
+// of the stack: it goes on the routes it guards, after it.
 //
 // Nothing enforces this order — this package builds configuration and
 // never sees the stack — and a service is free to choose another. What it

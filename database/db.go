@@ -666,8 +666,7 @@ func buildDSN(
 	}
 }
 
-// NewContext is New with an explicit context, mirroring the WithTx /
-// WithTxContext split in tx.go.
+// NewContext is New with an explicit context.
 //
 // ctx governs the startup ping and nothing else. The pool that NewContext
 // returns outlives it: cancelling ctx afterwards closes no connection and

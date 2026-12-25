@@ -88,41 +88,25 @@
 // suppressing the error text alone still leaves every delivered number in
 // the log.
 //
-// # A *Service is not nil-safe; *whatsmeow.Client mostly is
+// # Switched off
 //
-// The two cannot be reasoned about together. Service does not guard its
-// nil receiver, and a caller holding a nil *Service because WhatsApp is not
-// configured has to check it.
+// A nil *Service is safe. Every send on it returns ErrNotConfigured, as
+// email's and telegram's do, and Disconnect does nothing, so a caller can
+// keep a nil *Service when whatsapp is not among notification.channels and
+// call it without a guard, including from a detached goroutine, where a
+// panic would have nobody to catch it.
 //
-// whatsmeow guards the SEND paths, which is what the tests below rely on,
-// but not uniformly. SendMessage checks for a nil client on entry. Upload
-// does not: it encrypts the whole payload first and fails with the same
-// ErrClientIsNil two calls deep, when it reaches the media connection — so
-// a nil-client SendDocument does the encryption work before failing.
-// Connect has no guard at all and would panic, which is harmless only
-// because this package calls it on nothing but a client NewClient has just
-// built. All of this is as whatsmeow's source reads at the pinned version;
-// re-read it before relying on any of it for a new call site.
-//
-// The trap is that the no-op paths survive a nil receiver, because they
-// return before reading any field. A smoke test with a blank number
-// therefore suggests the whole type is nil-safe. It is not, and a call
-// dispatched into a detached goroutine has nobody to catch the panic.
-//
-// Otherwise a Service is safe for concurrent use: whatsmeow's SendMessage
-// takes its own write lock, and this struct is read-only after New returns.
+// A Service is safe for concurrent use: whatsmeow's SendMessage takes its
+// own write lock, and this struct is read-only after New returns.
 //
 // # Contexts
 //
-// Each entry point has a shortcut form and an explicit-context form, the
-// same split the database package uses. The shortcuts pass
-// context.Background, which means no deadline and no cancellation at all.
-//
-// That matters most for SendDocument, which uploads the bytes to WhatsApp's
-// media servers before it sends anything. It is noticeably slower than
-// SendText and bounded only by whatsmeow's own transport, so a request path
-// that needs to return should use SendDocumentContext and pass its own
-// deadline — or hand the send to a worker and return without it.
+// The context a send is given is its only bound: whatsmeow's transport
+// applies deadlines of its own and this package adds none. That matters
+// most for SendDocument, which uploads the bytes to WhatsApp's media
+// servers before it sends anything and is noticeably slower than SendText.
+// So a request path that needs to return passes a deadline, or hands the
+// send to a worker and returns without it.
 //
 // # What the tests hold in place
 //
@@ -137,6 +121,14 @@
 // predictable error. That reaches the no-op paths, the normalisation, the
 // ErrInvalidPhone rejection, the error wrapping and the log lines — which is
 // to say everything this package actually decides.
+//
+// Those guards are not uniform. SendMessage checks for a nil client on
+// entry. Upload encrypts the whole payload first and fails with the same
+// ErrClientIsNil two calls deep, when it reaches the media connection.
+// Connect has no guard at all and would panic, which is harmless only
+// because this package calls it on nothing but a client NewClient has just
+// built. All of this is as whatsmeow's source reads at the pinned version;
+// re-read it before relying on any of it for a new call site.
 //
 // Every JID is built in one place, recipient, which hands it back, so a
 // test reads the server it carries directly. What no call can show is a

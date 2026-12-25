@@ -16,6 +16,11 @@ import (
 // locks, and later statements fail. Fiber's request context never ends on
 // its own, so it needs server.Deadline to bound a transaction at all.
 //
+// On SQL Server, end ctx by a deadline rather than a cancel. go-mssqldb
+// v1.12.0 hands the connection of a cancelled transaction back before the
+// server has answered its rollback, and the next query on it can fail with
+// "EOF"; after a deadline it closes the connection instead.
+//
 // opts nil keeps the engine's default isolation level: READ COMMITTED on
 // SQL Server, REPEATABLE READ on MySQL's InnoDB. Two options work on one
 // engine only and fail at BEGIN on the other: LevelSnapshot is SQL
@@ -26,7 +31,15 @@ import (
 //
 // Transactions do not nest. Calling WithTxContext inside fn takes a second
 // connection, which waits on the outer transaction's locks until the lock
-// timeout. Pass the *sqlx.Tx down instead, through a repository's WithTx.
+// timeout. Pass the *sqlx.Tx down instead, through each repository's own
+// WithTx:
+//
+//	err := database.WithTxContext(ctx, db, nil, func(tx *sqlx.Tx) error {
+//	    if err := repoA.WithTx(tx).Delete(ctx, id); err != nil {
+//	        return err
+//	    }
+//	    return repoB.WithTx(tx).Delete(ctx, id)
+//	})
 //
 // The error is fn's, or Commit's, as it came, so errors.Is still finds a
 // caller's own sentinel; only a failed BEGIN is wrapped, as "begin tx". A
@@ -58,21 +71,4 @@ func WithTxContext(
 		return err
 	}
 	return tx.Commit()
-}
-
-// WithTx is WithTxContext with context.Background() and the server's
-// default isolation level. fn receives the *sqlx.Tx so that each
-// repository can be scoped to it with its own WithTx:
-//
-//	err := database.WithTxContext(ctx, db, nil, func(tx *sqlx.Tx) error {
-//	    if err := repoA.WithTx(tx).Delete(ctx, id); err != nil {
-//	        return err
-//	    }
-//	    return repoB.WithTx(tx).Delete(ctx, id)
-//	})
-//
-// Deprecated: use WithTxContext with a context that ends, such as one
-// server.Deadline bounds, so a transaction cannot outlive its request.
-func WithTx(db *sqlx.DB, fn func(tx *sqlx.Tx) error) error {
-	return WithTxContext(context.Background(), db, nil, fn)
 }

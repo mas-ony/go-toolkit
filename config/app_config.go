@@ -116,13 +116,13 @@ type AppConfig struct {
 // Environment name constants used by app.env and the logger.
 // Compare against these instead of bare string literals to avoid typos.
 const (
-	// Pretty-printed, colorized logs; DEBUG level.
+	// EnvDevelopment logs pretty-printed and colorized, at DEBUG level.
 	EnvDevelopment = "development"
 
-	// JSON logs; INFO level.
+	// EnvStaging logs JSON, at INFO level.
 	EnvStaging = "staging"
 
-	// JSON logs; INFO level — the same logger behaviour as staging. A
+	// EnvProduction logs JSON, at INFO level, as EnvStaging does. It is a
 	// separate value so a deployment can say which one it is; nothing in
 	// this module treats the two differently.
 	EnvProduction = "production"

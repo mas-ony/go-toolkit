@@ -123,9 +123,9 @@ func TestIntegrationQualifiedNamesParse(t *testing.T) {
 	})
 }
 
-// mysqlReserved is copied from one server version. Every word the server
-// under test reports as reserved must be in reservedWords, so a newer server
-// that reserves more words fails here and names them.
+// The word lists cover the server versions their comments name. Every word
+// the server under test reports as reserved must be in reservedWords, so a
+// newer server that reserves more words fails here and names them.
 func TestIntegrationReservedWordsCoverServer(t *testing.T) {
 	forEachEngine(t, func(t *testing.T, db *sqlx.DB) {
 		if activeDialect() != DialectMySQL {

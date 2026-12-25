@@ -12,10 +12,20 @@
 //		if err := ds.Connect(ctx, transport, run); err != nil {
 //			...
 //		}
-//		outcomes, err := importer.Execute(ctx, ds, path, run)
+//		// Opened first: the ids of what is created are only in here.
+//		report, err := os.OpenFile(*reportPath,
+//			os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 //		...
+//		outcomes, err := importer.Execute(ctx, ds, path, run)
+//		if err != nil {
+//			// No row was written, so the empty file can go.
+//			return errors.Join(err,
+//				report.Close(), os.Remove(*reportPath))
+//		}
 //		importer.PrintSummary(os.Stdout, path, ds, run, outcomes)
-//		_ = importer.WriteReport(*report, ds, outcomes)
+//		err = errors.Join(importer.WriteReport(report, ds, outcomes),
+//			report.Close())
+//		...
 //	}
 //
 // Four files. importer.go holds the run itself — what one row's outcome
@@ -141,8 +151,9 @@
 // The unit suite covers the parts that need no workbook: the counters and
 // their ordering, the outcome helpers, the report sort, the registry
 // including the panic and the global-state restore, every Table
-// constructor and every arm of Validate and Apply, the epoch override, and
-// the exact text of both report renderings.
+// constructor and every arm of Validate and Apply, and the exact text of
+// both report renderings. The epoch override is held to workbooks of either
+// epoch, written in memory.
 //
 // Apply is tested against a Source held in the test rather than a file,
 // which is what that interface exists for — a table's coercion rules have

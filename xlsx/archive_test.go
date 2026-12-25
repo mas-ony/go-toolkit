@@ -1,10 +1,9 @@
 package xlsx
 
 // Tests for archive.go: the cap on what a workbook may expand to, what
-// is told apart from a workbook, where a sheet's XML is found and what
-// the scan makes of it, and the two things the scan is for — a sheet
-// that cannot be read to its end, and merged ranges read without
-// excelize's model of the sheet.
+// is told apart from a workbook, where a sheet's XML is found, and the
+// reading of it — what a cell yields, what a sheet takes in memory, and
+// a sheet that cannot be read to its end.
 
 import (
 	"archive/zip"
@@ -12,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -21,11 +21,13 @@ import (
 	"github.com/xuri/excelize/v2"
 )
 
-// sheetXML is where excelize writes a new file's one sheet, and relsXML
-// the relationships that say which part holds each sheet.
+// sheetXML is where excelize writes a new file's one sheet, sharedXML the
+// texts its cells share, and relsXML the relationships that say which part
+// holds each sheet.
 const (
-	sheetXML = "xl/worksheets/sheet1.xml"
-	relsXML  = "xl/_rels/workbook.xml.rels"
+	sheetXML  = "xl/worksheets/sheet1.xml"
+	sharedXML = "xl/sharedStrings.xml"
+	relsXML   = "xl/_rels/workbook.xml.rels"
 )
 
 // listing is the two parts that say a workbook has a sheet, as declaring
@@ -68,12 +70,15 @@ func replaced(
 	}, extra...)
 }
 
-// faultAt returns book with a character XML does not allow put in front
-// of the start tag of the given row of its sheet.
-func faultAt(t *testing.T, book []byte, row int) []byte {
+// withRows returns a workbook of one filled cell, A1 holding text as a
+// shared text, with rows, the XML of further ones, after it.
+func withRows(t *testing.T, text, rows string) []byte {
 	t.Helper()
-	tag := fmt.Sprintf(`<row r="%d"`, row)
-	return replaced(t, book, sheetXML, tag, "\x0b"+tag)
+	book := xlsxtest.WorkbookBytes(t, func(t *testing.T, f *excelize.File) {
+		xlsxtest.SetCell(t, f, "A1", "teks")
+	})
+	book = replaced(t, book, sharedXML, "teks", text)
+	return replaced(t, book, sheetXML, "</sheetData>", rows+"</sheetData>")
 }
 
 // declaring builds a workbook's archive in which each sheet declares one
@@ -107,19 +112,6 @@ func declaring(t *testing.T, sizes ...uint64) []byte {
 		t.Fatal(err)
 	}
 	return buf.Bytes()
-}
-
-// scanned feeds xml to a sheetScan step bytes at a time, and returns
-// what it found.
-func scanned(xml string, step int) (int, []string) {
-	var s sheetScan
-	for b := []byte(xml); len(b) > 0; {
-		n := min(step, len(b))
-		_, _ = s.Write(b[:n])
-		b = b[n:]
-	}
-	s.finish()
-	return s.last, s.merges
 }
 
 // The sum of the declared sizes is held against MaxUnzippedBytes: at the
@@ -293,163 +285,6 @@ func TestOpenTellsWhatIsNoWorkbook(t *testing.T) {
 	}
 }
 
-// lastRowNumber reads the number of the last row START tag: an end tag,
-// another element whose name begins the same way, the word in a cell's
-// text and a tag the XML ends inside of are none of them a row. A last
-// row that carries no number is answered with 0, and never with the
-// number of the row before it, which is not the last.
-func TestLastRowNumber(t *testing.T) {
-	for xml, want := range map[string]int{
-		``:                                       0,
-		`<sheetData>`:                            0,
-		`<row r="3"><c/></row><row r="12">`:      12,
-		`<row r="3"><c/></row><row r="12"/>`:     12,
-		`<row r="3"></row>`:                      3,
-		`<x:row r="7" spans="1:2">`:              7,
-		`<row spans="1:2" r='5'>`:                5,
-		"<row\n\tr = \"8\">":                     8,
-		`<row r="4"><c><v>row 99</v></c></row>`:  4,
-		`<row r="4"></row><rowBreaks count="1">`: 4,
-		`<row r="4"></row><row r="9"`:            4,
-		`<row r="4"></row><arrow r="9">`:         4,
-		`<row>`:                                  0,
-		`<row r="x">`:                            0,
-		`<row r="4"></row><row spans="1:2">`:     0,
-	} {
-		if got := lastRowNumber([]byte(xml)); got != want {
-			t.Errorf("lastRowNumber(%q) = %d, want %d", xml, got, want)
-		}
-	}
-}
-
-// The scan has to find the same things however the XML is cut into
-// writes, since a tag falls across two of them as a matter of course.
-// Each sheet is fed whole, in pieces small enough to split every tag,
-// and a byte at a time.
-func TestSheetScanIsIndifferentToHowTheXMLArrives(t *testing.T) {
-	const head = `<?xml version="1.0"?><worksheet><sheetViews/>`
-	for _, c := range []struct {
-		name   string
-		xml    string
-		last   int
-		merges []string
-	}{
-		{"rows, then merges",
-			head + `<sheetData><row r="1"><c r="A1"/></row>` +
-				`<row r="2"/></sheetData><mergeCells count="2">` +
-				`<mergeCell ref="B5:D5"/><mergeCell ref="G5:H5"/>` +
-				`</mergeCells><pageMargins left="0.7"/></worksheet>`,
-			2, []string{"B5:D5", "G5:H5"}},
-		{"under a namespace prefix",
-			`<x:worksheet><x:sheetData><x:row r="41"></x:row>` +
-				`</x:sheetData ><x:mergeCells><x:mergeCell ` +
-				`ref="A1:A2"></x:mergeCell></x:mergeCells>` +
-				`</x:worksheet>`,
-			41, []string{"A1:A2"}},
-		{"a ref that is not the first attribute",
-			head + `<sheetData><row r="6"/></sheetData><mergeCells>` +
-				"<mergeCell xr:uid=\"{1}\"\n ref = 'C1:C9' />" +
-				`</mergeCells></worksheet>`,
-			6, []string{"C1:C9"}},
-		{"no merges",
-			head + `<sheetData><row r="3"/></sheetData>` +
-				`<hyperlinks><hyperlink ref="A1" r:id="rId1"/>` +
-				`</hyperlinks></worksheet>`,
-			3, nil},
-		{"a sheet without a row",
-			head + `<sheetData/><mergeCells><mergeCell ` +
-				`ref="A1:B1"/></mergeCells></worksheet>`,
-			0, []string{"A1:B1"}},
-		{"XML that ends among its rows",
-			head + `<sheetData><row r="1"/><row r="2"><c r="A2">`,
-			2, nil},
-		{"the name in a cell's text",
-			head + `<sheetData><row r="5"><c t="str"><v>see ` +
-				`sheetData> and x:sheetData/></v></c></row>` +
-				`<row r="6"/></sheetData></worksheet>`,
-			6, nil},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			for _, step := range []int{len(c.xml), 7, 1} {
-				last, merges := scanned(c.xml, step)
-				if last != c.last || !slices.Equal(merges, c.merges) {
-					t.Errorf("%d bytes at a time: row %d and %q, "+
-						"want row %d and %q", step, last, merges,
-						c.last, c.merges)
-				}
-			}
-		})
-	}
-}
-
-// Only the tail of the rows is kept, so a sheet many times that tail
-// has to yield the same last row as a short one — and does so in the
-// memory of the tail, not of the sheet. A row longer than the tail is
-// the one case the scan cannot answer: its start tag has gone by, and
-// 0 says so rather than naming the row before it.
-func TestSheetScanKeepsOnlyTheTailOfTheRows(t *testing.T) {
-	const rows = 40000
-	var xml strings.Builder
-	xml.WriteString(`<worksheet><sheetData>`)
-	for r := 1; r <= rows; r++ {
-		fmt.Fprintf(&xml, `<row r="%d"><c r="A%d" t="str"><v>teks `+
-			`baris %d</v></c></row>`, r, r, r)
-	}
-	xml.WriteString(`</sheetData><mergeCells><mergeCell ref="A1:B1"/>` +
-		`</mergeCells></worksheet>`)
-	if xml.Len() < 8*sheetTailBytes {
-		t.Fatalf("the sheet is %d bytes, too short to be trimmed",
-			xml.Len())
-	}
-
-	var s sheetScan
-	held := 0
-	for b := []byte(xml.String()); len(b) > 0; {
-		n := min(32<<10, len(b))
-		_, _ = s.Write(b[:n])
-		held = max(held, len(s.buf))
-		b = b[n:]
-	}
-	s.finish()
-	if s.last != rows || !slices.Equal(s.merges, []string{"A1:B1"}) {
-		t.Errorf("found row %d and %q, want row %d and [A1:B1]",
-			s.last, s.merges, rows)
-	}
-	if held > 3*sheetTailBytes {
-		t.Errorf("the scan held %d bytes of a %d byte sheet, want no "+
-			"more than the tail it keeps", held, xml.Len())
-	}
-
-	// The tail is cut where a write ends, and a write can end anywhere,
-	// the middle of the last row included. What is kept has to reach
-	// back past that row's start tag, which is the one the end of the
-	// rows is held against.
-	var head strings.Builder
-	head.WriteString(`<worksheet><sheetData>`)
-	for r := 1; head.Len() < 3*sheetTailBytes; r++ {
-		fmt.Fprintf(&head, `<row r="%d"><c t="str"><v>teks</v></c>`+
-			`</row>`, r)
-	}
-	head.WriteString(`<row r="99999"><c t="str"><v>sebaris `)
-	var cut sheetScan
-	_, _ = cut.Write([]byte(head.String()))
-	_, _ = cut.Write([]byte(strings.Repeat("panjang ", 40) +
-		`</v></c></row></sheetData></worksheet>`))
-	cut.finish()
-	if cut.last != 99999 {
-		t.Errorf("a last row cut by a write read as row %d, want 99999",
-			cut.last)
-	}
-
-	long := `<worksheet><sheetData><row r="1"/><row r="2"><c t="str">` +
-		`<v>` + strings.Repeat("x", 3*sheetTailBytes) + `</v></c>` +
-		`</row></sheetData></worksheet>`
-	if last, _ := scanned(long, 32<<10); last != 0 {
-		t.Errorf("a row longer than the tail read as row %d, want 0",
-			last)
-	}
-}
-
 // The part a sheet is in is found by the sheet's name, through the
 // workbook's own relationships, and in any letter case, as excelize
 // finds it.
@@ -490,8 +325,8 @@ func TestSheetPartIsFoundByName(t *testing.T) {
 
 // A relationship may give a sheet's part from the root of the package,
 // or by a path that leaves the workbook's folder and comes back, and
-// excelize follows either. The part has to be found the same way here,
-// or such a sheet would be read with nothing to hold the reading against.
+// excelize follows either. The part has to be found the same way here, or
+// such a sheet could not be read.
 func TestSheetPartIsFoundThroughAnyTarget(t *testing.T) {
 	const written = `Target="worksheets/sheet1.xml"`
 	for _, target := range []string{
@@ -523,71 +358,228 @@ func TestSheetPartIsFoundThroughAnyTarget(t *testing.T) {
 	}
 }
 
-// One character XML does not allow, in front of the sheet's tenth row,
-// and excelize takes that for the end of the sheet: GetRows returns the
-// nine rows above it and no error. That is the premise, checked first,
-// because the day excelize reports it the scan is no longer what stands
-// between a caller and a sheet cut short.
-//
-// Open refuses the workbook instead, by either door, saying how far it
-// reads.
+// One character XML does not allow, or an end that is missing, and the
+// sheet cannot be read past it. Excelize takes that for the end of the
+// sheet and returns the rows above it with no error. Open refuses the
+// workbook, by either door, saying how far it reads, wherever in the rows
+// the fault is: in front of one, or inside the last.
 func TestOpenRefusesASheetItCannotReadToItsEnd(t *testing.T) {
-	book := faultAt(t, fixtureBytes(t), 10)
-
-	f, err := excelize.OpenReader(bytes.NewReader(book))
-	if err != nil {
-		t.Fatal(err)
-	}
-	rows, err := f.GetRows(xlsxtest.Sheet)
-	_ = f.Close()
-	if err != nil || len(rows) != 9 {
-		t.Fatalf("excelize answered %d rows and %v; the premise of "+
-			"this test is 9 rows and no error", len(rows), err)
-	}
-
-	path := testutil.TempFile(t, "cut.xlsx", book)
-	_, fromFile := Open(path, fixtureLayout())
-	_, fromMemory := OpenBytes(book, fixtureLayout())
-	for door, err := range map[string]error{
-		"Open": fromFile, "OpenBytes": fromMemory,
+	for _, c := range []struct {
+		name, old, with string
+		read            int
+	}{
+		{"in front of row 10", `<row r="10"`, "\x0b" + `<row r="10"`, 9},
+		{"inside the last row", `<c r="B12"`, "\x0b" + `<c r="B12"`, 11},
+		{"no end to the rows", `</sheetData>`, ``, 12},
 	} {
-		var te *TruncatedError
-		if !errors.As(err, &te) {
-			t.Errorf("%s answered %v, want a *TruncatedError", door, err)
+		book := replaced(t, fixtureBytes(t), sheetXML, c.old, c.with)
+		path := testutil.TempFile(t, "cut.xlsx", book)
+		_, fromFile := Open(path, fixtureLayout())
+		_, fromMemory := OpenBytes(book, fixtureLayout())
+		for door, err := range map[string]error{
+			"Open": fromFile, "OpenBytes": fromMemory,
+		} {
+			te, ok := errors.AsType[*TruncatedError](err)
+			if !ok {
+				t.Errorf("%s: %s answered %v, want a *TruncatedError",
+					c.name, door, err)
+				continue
+			}
+			if te.Sheet != xlsxtest.Sheet || te.Read != c.read {
+				t.Errorf("%s: %s read sheet %q to row %d, want %q to %d",
+					c.name, door, te.Sheet, te.Read, xlsxtest.Sheet, c.read)
+			}
+			want := fmt.Sprintf(`sheet "Sheet1" could be read only to `+
+				`row %d: XML syntax error`, c.read)
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: %s: the message lacks %q:\n%v", c.name, door,
+					want, err)
+			}
+		}
+	}
+}
+
+// A row or a cell that says it is where no sheet reaches, or nowhere at
+// all, fails the sheet by name rather than being left out of it.
+func TestOpenReportsAPlaceNoSheetHas(t *testing.T) {
+	for old, with := range map[string]string{
+		`<c r="B10"`:  `<c r="10B"`,
+		`<c r="B9"`:   `<c r="XFE9"`,
+		`<row r="12"`: `<row r="1048577"`,
+	} {
+		book := replaced(t, fixtureBytes(t), sheetXML, old, with)
+		wb, err := OpenBytes(book, fixtureLayout())
+		if err == nil || wb != nil {
+			t.Errorf("%s: answered %v and %v, want an error", with, wb, err)
 			continue
 		}
-		if te.Sheet != xlsxtest.Sheet || te.Read != 9 || te.Last != 12 {
-			t.Errorf("%s read %d of %d rows of %q, want 9 of 12 of %q",
-				door, te.Read, te.Last, te.Sheet, xlsxtest.Sheet)
-		}
-		const want = `only 9 of the 12 rows of sheet "Sheet1" could ` +
-			"be read"
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("%s: the message lacks %q:\n%v", door, want, err)
+		if !strings.Contains(err.Error(), `reading sheet "Sheet1"`) {
+			t.Errorf("%s: the error does not name the sheet: %v", with, err)
 		}
 	}
 }
 
-// A cell reference that is none fails the row it is in. GetRows stops
-// there and returns the rows above as the whole sheet; the reading here
-// is refused with excelize's own error.
-func TestOpenReportsARowItCannotRead(t *testing.T) {
-	book := replaced(t, fixtureBytes(t), sheetXML, `<c r="B10"`,
-		`<c r="10B"`)
-
-	wb, err := OpenBytes(book, fixtureLayout())
-	if err == nil || wb != nil {
-		t.Fatalf("answered %v and %v, want the row's error", wb, err)
-	}
-	if !strings.Contains(err.Error(), `reading sheet "Sheet1"`) {
-		t.Errorf("the error does not name the sheet: %v", err)
+// A sheet the workbook does not list is refused by name.
+func TestOpenRefusesASheetTheWorkbookLacks(t *testing.T) {
+	_, err := OpenBytes(fixtureBytes(t), Layout{Sheet: "Lampiran"})
+	if err == nil || !strings.Contains(err.Error(), "Lampiran") {
+		t.Errorf("answered %v, want an error naming the sheet", err)
 	}
 }
 
-// The merged ranges the scan reads are the ones excelize reports once
-// it has built its model of the sheet, which is what Open never asks it
-// for.
-func TestScanReadsTheMergesExcelizeReports(t *testing.T) {
+// Open reads what excelize reads, cell for cell: a number, a date and a
+// boolean as stored, a text shared or inline, whole or in runs, with its
+// escapes decoded, a formula by its cached result, and a cell pointing at
+// a shared text that is not there as empty. Excelize's own rows are what
+// the reading is held against, in UTF-8 and in an encoding the sheet's XML
+// names itself.
+func TestOpenReadsWhatExcelizeReads(t *testing.T) {
+	book := xlsxtest.WorkbookBytes(t, func(t *testing.T, f *excelize.File) {
+		date, err := f.NewStyle(&excelize.Style{NumFmt: 14})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for cell, value := range map[string]any{
+			"A1": "Kode", "C1": " berspasi ", "A2": 1250000, "B2": 0.1,
+			"C2": true, "D2": 35000, "A4": "baris 1\r\nbaris 2",
+			"B4": "Kode", "C4": "harfiah _x000D_", "E4": "漢字 😀 <&>",
+		} {
+			xlsxtest.SetCell(t, f, cell, value)
+		}
+		if err := errors.Join(
+			f.SetCellStyle(xlsxtest.Sheet, "D2", "D2", date),
+			f.SetCellRichText(xlsxtest.Sheet, "D4", []excelize.RichTextRun{
+				{Text: "tebal ", Font: &excelize.Font{Bold: true}},
+				{Text: "biasa"},
+			}),
+			f.SetCellFormula(xlsxtest.Sheet, "F4", "A2*2"),
+		); err != nil {
+			t.Fatal(err)
+		}
+	})
+	book = replaced(t, book, sheetXML, "</sheetData>", `<row r="7">`+
+		`<c r="A7" t="inlineStr"><is><t>sebaris é</t></is></c>`+
+		`<c r="B7" t="inlineStr"><is><r><t>dua </t></r>`+
+		`<r><t>potong_x000A_</t></r></is></c>`+
+		`<c r="C7" t="str"><f>A1</f><v>hasil_x000D_</v></c>`+
+		`<c r="D7" t="e"><v>#N/A</v></c>`+
+		`<c r="E7" t="s"><v>999</v></c>`+
+		`<c t="d"><v>2026-01-02T00:00:00</v></c></row>`+
+		`<row><c><v>tanpa alamat</v></c></row></sheetData>`)
+
+	for name, book := range map[string][]byte{
+		"UTF-8": book,
+		"ISO-8859-1": replaced(t, book, sheetXML,
+			`encoding="UTF-8"`, `encoding="ISO-8859-1"`),
+	} {
+		f, err := excelize.OpenReader(bytes.NewReader(book))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := f.GetRows(xlsxtest.Sheet,
+			excelize.Options{RawCellValue: true})
+		_ = f.Close()
+		if err != nil || len(want) != 8 {
+			t.Fatalf("%s: excelize answered %d rows and %v, want 8",
+				name, len(want), err)
+		}
+
+		wb := openBytes(t, book, Layout{HeaderRow: 1, FirstRow: 2})
+		if wb.RowCount() != len(want) {
+			t.Errorf("%s: RowCount = %d, want %d", name, wb.RowCount(),
+				len(want))
+		}
+		for i, cells := range want {
+			for j, text := range cells {
+				col, err := excelize.ColumnNumberToName(j + 1)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := wb.Cell(i+1, col); got != text {
+					t.Errorf("%s: %s%d = %q, excelize reads %q", name,
+						col, i+1, got, text)
+				}
+			}
+		}
+	}
+}
+
+// A cell is where it says it is, whatever order the XML has the rows and
+// the cells of a row in, and one outside any row is nowhere.
+func TestOpenPutsACellWhereItSaysItIs(t *testing.T) {
+	book := withRows(t, "Kode", `<c r="B9"><v>9</v></c>`+
+		`<row r="5"><c r="C5"><v>3</v></c><c r="A5"><v>1</v></c></row>`+
+		`<row r="3"><c r="B3"><v>2</v></c></row>`)
+
+	wb := openBytes(t, book, Layout{HeaderRow: 1, FirstRow: 2})
+	for _, c := range []struct {
+		row       int
+		col, want string
+	}{
+		{1, "A", "Kode"}, {3, "B", "2"}, {5, "A", "1"}, {5, "B", ""},
+		{5, "C", "3"}, {9, "B", ""},
+	} {
+		if got := wb.Cell(c.row, c.col); got != c.want {
+			t.Errorf("%s%d = %q, want %q", c.col, c.row, got, c.want)
+		}
+	}
+	if wb.RowCount() != 5 {
+		t.Errorf("RowCount = %d, want 5", wb.RowCount())
+	}
+}
+
+// What a sheet takes in memory follows from what its file holds. Each of
+// these is a few kilobytes that excelize's reading of the rows turned into
+// hundreds of megabytes: rows filled in the last column alone, one long
+// text that a thousand cells share, and a text of escapes, decoded again
+// for every cell that shows it. The ratio is off, since a sender can pay
+// it with bytes that do not compress.
+func TestOpenTakesWhatTheFileHolds(t *testing.T) {
+	testutil.Set(t, &MaxUnzippedRatio, 0)
+
+	var last, wide, tall strings.Builder
+	for row := 2; row <= 1001; row++ {
+		fmt.Fprintf(&last, `<row r="%d"><c r="XFD%d"><v>1</v></c></row>`,
+			row, row)
+	}
+	wide.WriteString(`<row r="2">`)
+	wide.WriteString(strings.Repeat(`<c t="s"><v>0</v></c>`, 1000))
+	wide.WriteString(`</row>`)
+	tall.WriteString(strings.Repeat(
+		`<row><c t="s"><v>0</v></c></row>`, 1000))
+
+	for _, c := range []struct {
+		name, text, rows string
+		row              int
+		col, want        string
+	}{
+		{"the last column alone", "x", last.String(), 1001, "XFD", "1"},
+		{"one text in a wide row", strings.Repeat("a", 200_000),
+			wide.String(), 2, "ALL", strings.Repeat("a", 200_000)},
+		{"a text of escapes", strings.Repeat("_x000D_", 28_000),
+			tall.String(), 1001, "A", strings.Repeat("\r", 28_000)},
+	} {
+		book := withRows(t, c.text, c.rows)
+
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		wb := openBytes(t, book, Layout{HeaderRow: 1, FirstRow: 2})
+		runtime.ReadMemStats(&after)
+
+		if wb.Cell(c.row, c.col) != c.want {
+			t.Errorf("%s: %s%d was not read", c.name, c.col, c.row)
+		}
+		const most = 100 << 20
+		if got := after.TotalAlloc - before.TotalAlloc; got > most {
+			t.Errorf("%s: opening %d bytes took %d MiB, want no more "+
+				"than %d", c.name, len(book), got>>20, most>>20)
+		}
+	}
+}
+
+// The merged ranges are the ones excelize reports once it has built its
+// model of the sheet, which is what Open never asks it for.
+func TestReadSheetReadsTheMergesExcelizeReports(t *testing.T) {
 	book := fixtureBytes(t)
 
 	f, err := excelize.OpenReader(bytes.NewReader(book))
@@ -608,27 +600,13 @@ func TestScanReadsTheMergesExcelizeReports(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	last, got, err := arc.scan(xlsxtest.Sheet)
+	_, got, err := arc.readSheet(xlsxtest.Sheet)
 	if err != nil {
 		t.Fatal(err)
 	}
 	slices.Sort(want)
 	slices.Sort(got)
 	if len(want) != 3 || !slices.Equal(got, want) {
-		t.Errorf("the scan read %q, excelize reports %q", got, want)
-	}
-	if last != 12 {
-		t.Errorf("the scan read %d as the last row, want 12", last)
-	}
-}
-
-// A package that does not say which part holds the sheet leaves the
-// scan with nothing to say, and the reading is taken as it is.
-func TestScanOfASheetItCannotFind(t *testing.T) {
-	arc := &archive{parts: map[string]*zip.File{}}
-	last, merges, err := arc.scan(xlsxtest.Sheet)
-	if last != 0 || merges != nil || err != nil {
-		t.Errorf("answered %d, %q and %v, want nothing", last, merges,
-			err)
+		t.Errorf("readSheet read %q, excelize reports %q", got, want)
 	}
 }

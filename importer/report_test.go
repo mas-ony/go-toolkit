@@ -11,8 +11,8 @@ package importer
 import (
 	"bytes"
 	"encoding/csv"
-	"os"
-	"path/filepath"
+	"errors"
+	"io"
 	"reflect"
 	"strings"
 	"testing"
@@ -34,15 +34,9 @@ func quietRun(opt Options, c *Counters) *Run {
 }
 
 // readCSV parses a written report back.
-func readCSV(t *testing.T, path string) [][]string {
+func readCSV(t *testing.T, report io.Reader) [][]string {
 	t.Helper()
-	f, err := os.Open(path)
-	if err != nil {
-		t.Fatalf("opening the report: %v", err)
-	}
-	defer func() { _ = f.Close() }()
-
-	records, err := csv.NewReader(f).ReadAll()
+	records, err := csv.NewReader(report).ReadAll()
 	if err != nil {
 		t.Fatalf("parsing the report: %v", err)
 	}
@@ -202,7 +196,7 @@ func TestPrintSummarySaysSoWhenThereAreNoProblems(t *testing.T) {
 // go straight to the cell, the dataset's own fields in the order it
 // declared them, and the notes last because that field is long.
 func TestWriteReportColumnOrder(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "report.csv")
+	var report bytes.Buffer
 	ds := fakeDataset{shape: ReportShape{
 		Label:  "reference",
 		ID:     "record_id",
@@ -219,11 +213,11 @@ func TestWriteReportColumnOrder(t *testing.T) {
 			Notes:    []string{"first", "second"},
 		},
 	}
-	if err := WriteReport(path, ds, outcomes); err != nil {
+	if err := WriteReport(&report, ds, outcomes); err != nil {
 		t.Fatalf("WriteReport: %v", err)
 	}
 
-	got := readCSV(t, path)
+	got := readCSV(t, &report)
 	wantHeader := []string{"excel_row", "reference", "status",
 		"record_id", "unit", "area", "notes"}
 	if !reflect.DeepEqual(got[0], wantHeader) {
@@ -242,13 +236,13 @@ func TestWriteReportColumnOrder(t *testing.T) {
 // A dataset that leaves a column name unset still has to produce an
 // addressable header rather than a blank cell.
 func TestWriteReportFallsBackToDefaultColumnNames(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "report.csv")
+	var report bytes.Buffer
 
-	if err := WriteReport(path, fakeDataset{}, nil); err != nil {
+	if err := WriteReport(&report, fakeDataset{}, nil); err != nil {
 		t.Fatalf("WriteReport: %v", err)
 	}
 
-	got := readCSV(t, path)
+	got := readCSV(t, &report)
 	wantHeader := []string{"excel_row", "label", "status", "id", "notes"}
 	if !reflect.DeepEqual(got[0], wantHeader) {
 		t.Errorf("header = %v, want %v", got[0], wantHeader)
@@ -263,7 +257,7 @@ func TestWriteReportFallsBackToDefaultColumnNames(t *testing.T) {
 // empty cell, not an omitted one — and a row must not inherit the
 // previous row's values through the reused record buffer.
 func TestWriteReportKeepsEveryRowTheSameShape(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "report.csv")
+	var report bytes.Buffer
 	ds := fakeDataset{shape: ReportShape{
 		Fields: []string{"unit", "area"},
 	}}
@@ -275,11 +269,11 @@ func TestWriteReportKeepsEveryRowTheSameShape(t *testing.T) {
 		// Sets neither field and carries no notes.
 		{ExcelRow: 6, Status: StatusSkipped},
 	}
-	if err := WriteReport(path, ds, outcomes); err != nil {
+	if err := WriteReport(&report, ds, outcomes); err != nil {
 		t.Fatalf("WriteReport: %v", err)
 	}
 
-	got := readCSV(t, path)
+	got := readCSV(t, &report)
 	if len(got) != 3 {
 		t.Fatalf("%d records, want 3", len(got))
 	}
@@ -293,7 +287,7 @@ func TestWriteReportKeepsEveryRowTheSameShape(t *testing.T) {
 // A value carrying the delimiter has to survive the round trip, which is
 // what using encoding/csv rather than joining by hand buys.
 func TestWriteReportQuotesAwkwardValues(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "report.csv")
+	var report bytes.Buffer
 
 	outcomes := []Outcome{{
 		ExcelRow: 5,
@@ -301,11 +295,11 @@ func TestWriteReportQuotesAwkwardValues(t *testing.T) {
 		Status:   StatusFailed,
 		Notes:    []string{"line one\nline two"},
 	}}
-	if err := WriteReport(path, fakeDataset{}, outcomes); err != nil {
+	if err := WriteReport(&report, fakeDataset{}, outcomes); err != nil {
 		t.Fatalf("WriteReport: %v", err)
 	}
 
-	got := readCSV(t, path)
+	got := readCSV(t, &report)
 	if got[1][1] != `a "quoted", comma'd label` {
 		t.Errorf("label = %q, did not survive the round trip", got[1][1])
 	}
@@ -314,15 +308,14 @@ func TestWriteReportQuotesAwkwardValues(t *testing.T) {
 	}
 }
 
-// A report path that cannot be created fails with an error naming it.
-func TestWriteReportReportsAnUnwritablePath(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "no-such-dir", "report.csv")
+// A report that cannot be written, on a disk that filled up during the
+// import, is an error rather than a file that ends early.
+func TestWriteReportReportsAFailedWrite(t *testing.T) {
+	r, w := io.Pipe()
+	full := errors.New("no space left on device")
+	_ = r.CloseWithError(full)
 
-	err := WriteReport(path, fakeDataset{}, nil)
-	if err == nil {
-		t.Fatal("WriteReport succeeded into a missing directory")
-	}
-	if !strings.Contains(err.Error(), path) {
-		t.Errorf("err = %v, want it to name the path", err)
+	if err := WriteReport(w, fakeDataset{}, nil); !errors.Is(err, full) {
+		t.Errorf("WriteReport = %v, want %v", err, full)
 	}
 }

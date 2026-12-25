@@ -18,11 +18,12 @@ package crud
 //
 // What these tests are FOR is what repo_test.go can only assume: that
 // each engine accepts the statements BaseRepo writes, with a table and
-// columns that have to be quoted, that a stamp left NULL takes the
-// server's clock, a patch's included, and that a write reports the rows
-// it matched. MySQL reports the rows it changed unless the connection
-// sets ClientFoundRows, so every connection here sets it, as
-// database.New does, except the one that shows what it is for.
+// columns that have to be quoted, that pages of equal rows hold each row
+// once, that a stamp left NULL takes the server's clock, a patch's
+// included, and that a write reports the rows it matched. MySQL reports
+// the rows it changed unless the connection sets ClientFoundRows, so
+// every connection here sets it, as database.New does, except the one
+// that shows what it is for.
 //
 // The tests create and drop their own tables. Point the DSNs at a scratch
 // database, never at one that holds data.
@@ -31,6 +32,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -325,6 +327,38 @@ func TestIntegrationFetchModes(t *testing.T) {
 		if found.Total != 1 || *found.Items[0].User != "50% off" {
 			t.Errorf("search: %+v, want the one row holding 0%%",
 				found.Items)
+		}
+	})
+}
+
+// Rows equal in the sort column come in the order of the key on each
+// engine, so the pages of a list hold every one of them once.
+func TestIntegrationPagesOfEqualRows(t *testing.T) {
+	forEachEngine(t, func(t *testing.T, r *rowRepository, _ *sqlx.DB) {
+		var want, got []int
+		for range 5 {
+			want = append(want, mustCreate(t, r, 1, "same"))
+		}
+		slices.Reverse(want)
+
+		rank := "t." + database.QuoteIdent("rank")
+		for page := 1; page <= 3; page++ {
+			res, err := r.Read(context.Background(), rowOption{
+				ReadOption: ReadOption[int]{ListOption: ListOption{
+					Sort:  []database.SortField{{Col: rank, Dir: "desc"}},
+					Page:  page,
+					Limit: 2,
+				}},
+			})
+			if err != nil {
+				t.Fatalf("page %d: %v", page, err)
+			}
+			for _, m := range res.Items {
+				got = append(got, *m.ID)
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("the pages hold the keys %v, want %v", got, want)
 		}
 	})
 }

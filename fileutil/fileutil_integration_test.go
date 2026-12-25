@@ -13,8 +13,9 @@ package fileutil
 //     two stored files on ext4 and one on APFS. Which it is decides
 //     whether Write overwrites or adds.
 //   - Timing. Write promises a concurrent reader sees the complete old
-//     file or the complete new one and never a truncated prefix. Only a
-//     reader actually racing a writer can show that.
+//     file or the complete new one and never a truncated prefix, and a
+//     removal running beside it does not cost the upload. Only a reader or
+//     a removal actually racing a writer can show that.
 //   - Identity. A directory the process may not write to, and one owned by
 //     somebody else that Write must not fail on merely because it cannot
 //     widen the permissions.
@@ -40,6 +41,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -183,6 +185,33 @@ func TestIntegrationWriteIsAtomicForAConcurrentReader(t *testing.T) {
 
 	if msg := bad.get(); msg != "" {
 		t.Error(msg)
+	}
+}
+
+// RemoveFiles takes the emptied record directory away as its last step,
+// which can fall between Write making that directory and Write putting its
+// temporary file there. The upload has to go through all the same.
+//
+// The remover spins until it has taken the directory away once and stops
+// there, so it hits that gap in many rounds and never twice in one.
+func TestIntegrationWriteSurvivesTheRemovalOfItsDirectory(t *testing.T) {
+	root := t.TempDir()
+	for id := range 200 {
+		var done atomic.Bool
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			for !done.Load() {
+				if os.Remove(Dir(root, id)) == nil {
+					return
+				}
+			}
+		})
+		_, err := Write(root, id, "scan.pdf", []byte("x"))
+		done.Store(true)
+		wg.Wait()
+		if err != nil {
+			t.Fatalf("Write %d: %v", id, err)
+		}
 	}
 }
 

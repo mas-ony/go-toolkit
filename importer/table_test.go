@@ -3,11 +3,11 @@ package importer
 // Tests for table.go: the column mapping, its self-check, and every
 // constructor.
 //
-// All of it runs against a Source held in the test rather than a file on
-// disk, which is what that interface exists for — a table's coercion rules
-// have nothing to do with where the grid came from, and building a
-// workbook per case would make each test slower and harder to read without
-// covering anything more.
+// All of it but NewSource, which takes a workbook, runs against a Source
+// held in the test, which is what that interface exists for — a table's
+// coercion rules have nothing to do with where the grid came from, and
+// building a workbook per case would make each test slower and harder to
+// read without covering anything more.
 
 import (
 	"errors"
@@ -16,8 +16,10 @@ import (
 	"testing"
 
 	"github.com/mas-ony/go-toolkit/datetime"
+	"github.com/mas-ony/go-toolkit/internal/testutil/xlsxtest"
 	"github.com/mas-ony/go-toolkit/xlsx"
 	"github.com/shopspring/decimal"
+	"github.com/xuri/excelize/v2"
 )
 
 // grid is a Source backed by maps, keyed "row:col".
@@ -595,14 +597,36 @@ func TestModifiersOnlyChangeTheirOwnFlag(t *testing.T) {
 // Driven through the same seam a table uses, so the assertion is what a
 // setter would actually see.
 func TestNewSourceOnlyForcesTheEpochOn(t *testing.T) {
-	// NewSource takes a *xlsx.File, which cannot be built here without a
-	// workbook, so the wrapper's own behaviour is asserted directly.
-	//
-	// force=false over a 1900 workbook, and force=true over a 1904 one,
-	// both leave the file's answer alone; only force=true over a 1900
-	// workbook substitutes.
-	if got := (epoch1904{}).Date1904(); !got {
-		t.Error("the epoch1904 wrapper must always report true")
+	for _, c := range []struct{ declared, force, want bool }{
+		{declared: false, force: false, want: false},
+		{declared: false, force: true, want: true},
+		{declared: true, force: false, want: true},
+		{declared: true, force: true, want: true},
+	} {
+		book := xlsxtest.WorkbookBytes(t,
+			func(t *testing.T, f *excelize.File) {
+				err := f.SetWorkbookProps(
+					&excelize.WorkbookPropsOptions{Date1904: &c.declared})
+				if err != nil {
+					t.Fatal(err)
+				}
+				xlsxtest.SetCell(t, f, "A1", "Kode")
+			})
+		wb, err := xlsx.OpenBytes(book,
+			xlsx.Layout{HeaderRow: 1, FirstRow: 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = wb.Close() })
+
+		src := NewSource(wb, c.force)
+		if got := src.Date1904(); got != c.want {
+			t.Errorf("workbook says 1904: %t, forced: %t: Date1904 = %t, "+
+				"want %t", c.declared, c.force, got, c.want)
+		}
+		if got := src.Cell(1, "A"); got != "Kode" {
+			t.Errorf("A1 = %q through the source, want Kode", got)
+		}
 	}
 }
 

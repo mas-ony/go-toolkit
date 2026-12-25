@@ -35,9 +35,9 @@ type ListOption struct {
 	// the repository's default columns. Unknown names are dropped.
 	Cols []string
 
-	// Sort holds ORDER BY fields. Columns outside the repository's sort
-	// allowlist are discarded, and an empty result falls back to its
-	// default sort.
+	// Sort holds ORDER BY fields, after which Fetch adds the key.
+	// Columns outside the repository's sort allowlist are discarded, and
+	// an empty result falls back to its default sort.
 	Sort []database.SortField
 
 	// Pagination, ignored when Page < 1 or Limit < 1.

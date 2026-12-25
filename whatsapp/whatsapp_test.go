@@ -130,19 +130,6 @@ func assertNoOp(t *testing.T, err error, out *testutil.SyncBuffer) {
 	}
 }
 
-// sameError compares two errors by text, which is the right granularity
-// here: the two forms should produce the SAME message, not merely two
-// errors of the same kind.
-func sameError(a, b error) bool {
-	switch {
-	case a == nil && b == nil:
-		return true
-	case a == nil || b == nil:
-		return false
-	}
-	return a.Error() == b.Error()
-}
-
 // newTestService builds the Service under test and returns the buffer its
 // logger writes to.
 //
@@ -199,9 +186,7 @@ func TestNilClientIsTheTestingSeam(t *testing.T) {
 		{
 			name: "SendText",
 			call: func() error {
-				return svc.SendText(
-					testPhone,
-					"hi")
+				return svc.SendText(t.Context(), testPhone, "hi")
 			},
 			wantErr:  true,
 			guardRef: "whatsmeow.Client.SendMessage",
@@ -210,7 +195,7 @@ func TestNilClientIsTheTestingSeam(t *testing.T) {
 			name: "SendDocument",
 			call: func() error {
 				return svc.SendDocument(
-					testPhone, []byte("x"),
+					t.Context(), testPhone, []byte("x"),
 					"a.pdf", "application/pdf", "")
 			},
 			wantErr:  true,
@@ -284,7 +269,7 @@ func TestSendTextNoOpsOnEmptyInput(t *testing.T) {
 			t.Parallel()
 
 			svc, out := newTestService(t)
-			assertNoOp(t, svc.SendText(tc.phone, tc.message), out)
+			assertNoOp(t, svc.SendText(t.Context(), tc.phone, tc.message), out)
 		})
 	}
 }
@@ -314,6 +299,7 @@ func TestSendDocumentNoOpsOnEmptyInput(t *testing.T) {
 
 			svc, out := newTestService(t)
 			err := svc.SendDocument(
+				t.Context(),
 				tc.phone,
 				tc.data,
 				"Incoming Letter 042.pdf",
@@ -358,6 +344,7 @@ func TestSendDocumentDoesNotGuardFilenameOrMimetype(t *testing.T) {
 
 			svc, _ := newTestService(t)
 			err := svc.SendDocument(
+				t.Context(),
 				testPhone,
 				[]byte("%PDF-1.4"),
 				tc.filename,
@@ -411,7 +398,7 @@ func TestPhoneNormalisationRunsBeforeTheEmptyGuard(t *testing.T) {
 
 			svc, out := newTestService(t)
 
-			if err := svc.SendText(tc.phone, "new message"); err != nil {
+			if err := svc.SendText(t.Context(), tc.phone, "new message"); err != nil {
 				t.Errorf(
 					"SendText: got %v, want nil — %q normalises to nothing "+
 						"and is as empty as \"\"",
@@ -419,6 +406,7 @@ func TestPhoneNormalisationRunsBeforeTheEmptyGuard(t *testing.T) {
 					tc.phone)
 			}
 			err := svc.SendDocument(
+				t.Context(),
 				tc.phone,
 				[]byte("%PDF-1.4"),
 				"a.pdf",
@@ -494,13 +482,14 @@ func TestPhoneNormalisation(t *testing.T) {
 
 			t.Run("SendText", func(t *testing.T) {
 				svc, _ := newTestService(t)
-				err := svc.SendText(tc.input, "new message")
+				err := svc.SendText(t.Context(), tc.input, "new message")
 				assertPhoneInError(t, err, "whatsapp: send to ", tc.want)
 			})
 
 			t.Run("SendDocument", func(t *testing.T) {
 				svc, _ := newTestService(t)
 				err := svc.SendDocument(
+					t.Context(),
 					tc.input,
 					[]byte("%PDF-1.4"),
 					"a.pdf",
@@ -551,7 +540,7 @@ func TestNormalisationLeavesOtherPunctuationIntact(t *testing.T) {
 			}
 
 			svc, _ := newTestService(t)
-			err := svc.SendText(tc.input, "new message")
+			err := svc.SendText(t.Context(), tc.input, "new message")
 			if !errors.Is(err, ErrInvalidPhone) {
 				t.Fatalf("SendText(%q) = %v, want ErrInvalidPhone",
 					tc.input, err)
@@ -753,9 +742,9 @@ func TestFailedSendsAreSilent(t *testing.T) {
 
 	svc, out := newTestService(t)
 
-	_ = svc.SendText(testPhone, "new message")
+	_ = svc.SendText(t.Context(), testPhone, "new message")
 	_ = svc.SendDocument(
-		testPhone, []byte("%PDF-1.4"), "a.pdf", "application/pdf", "")
+		t.Context(), testPhone, []byte("%PDF-1.4"), "a.pdf", "application/pdf", "")
 
 	if got := out.String(); got != "" {
 		t.Errorf(
@@ -812,10 +801,11 @@ func TestSendIsSafeForConcurrentUse(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			if i%2 == 0 {
-				_ = svc.SendText("+62 812-3456789", "new message")
+				_ = svc.SendText(t.Context(), "+62 812-3456789", "new message")
 				return
 			}
 			_ = svc.SendDocument(
+				t.Context(),
 				"+62 812-3456789",
 				[]byte("%PDF-1.4"),
 				"a.pdf",
@@ -826,48 +816,21 @@ func TestSendIsSafeForConcurrentUse(t *testing.T) {
 	wg.Wait()
 }
 
-// TestANilServiceIsNotSafe documents the asymmetry between a nil CLIENT and a
-// nil SERVICE, which is easy to conflate after reading the rest of this file.
-//
-// whatsmeow guards its nil receivers; this package does not. That is fine and
-// probably correct — but it is load-bearing for a caller that holds a
-// *Service which is nil when WhatsApp is not configured. Its nil check is not
-// defensive tidiness; it is the only thing standing between an unconfigured
-// deployment and a panic, which a call dispatched into a detached goroutine
-// has nobody to catch.
-//
-// The empty-input case is the trap: it returns cleanly on a nil Service
-// because the guard runs before any field access, so a smoke test with a blank
-// phone number would suggest the whole thing is nil-safe.
-func TestANilServiceIsNotSafe(t *testing.T) {
+// A nil *Service answers every send with ErrNotConfigured instead of
+// panicking, and Disconnect with nothing, so a caller can keep one when
+// whatsapp is not among notification.channels.
+func TestNilServiceIsNotConfigured(t *testing.T) {
 	t.Parallel()
-
-	var svc *Service
-
-	t.Run("the empty-input guard survives a nil receiver", func(t *testing.T) {
-		t.Parallel()
-
-		p := testutil.CapturePanic(func() { _ = svc.SendText("", "") })
-		if p != nil {
-			t.Errorf(
-				"panicked with %#v; the guard reads no fields and should be "+
-					"reachable",
-				p)
-		}
-	})
-
-	t.Run("a real send does not", func(t *testing.T) {
-		t.Parallel()
-
-		p := testutil.CapturePanic(func() {
-			_ = svc.SendText(testPhone, "new message")
-		})
-		if p == nil {
-			t.Error(
-				"got no panic — if this package became nil-receiver safe, " +
-					"the nil checks at the call sites can be revisited")
-		}
-	})
+	var s *Service
+	if err := s.SendText(t.Context(), testPhone, "x"); !errors.Is(err,
+		ErrNotConfigured) {
+		t.Errorf("SendText = %v, want ErrNotConfigured", err)
+	}
+	if err := s.SendDocument(t.Context(), testPhone, []byte("x"), "a.pdf",
+		"application/pdf", ""); !errors.Is(err, ErrNotConfigured) {
+		t.Errorf("SendDocument = %v, want ErrNotConfigured", err)
+	}
+	s.Disconnect()
 }
 
 // storeDSN is the one place a caller-supplied string is spliced into
@@ -953,15 +916,15 @@ func TestNoOpsAreDecidedBeforeTheContext(t *testing.T) {
 
 	svc, out := newTestService(t)
 
-	if err := svc.SendTextContext(ctx, "", "a message"); err != nil {
-		t.Errorf("SendTextContext with no recipient: %v, want nil", err)
+	if err := svc.SendText(ctx, "", "a message"); err != nil {
+		t.Errorf("SendText with no recipient: %v, want nil", err)
 	}
-	if err := svc.SendTextContext(ctx, testPhone, ""); err != nil {
-		t.Errorf("SendTextContext with no message: %v, want nil", err)
+	if err := svc.SendText(ctx, testPhone, ""); err != nil {
+		t.Errorf("SendText with no message: %v, want nil", err)
 	}
-	if err := svc.SendDocumentContext(
+	if err := svc.SendDocument(
 		ctx, testPhone, nil, "a.pdf", "application/pdf", ""); err != nil {
-		t.Errorf("SendDocumentContext with no data: %v, want nil", err)
+		t.Errorf("SendDocument with no data: %v, want nil", err)
 	}
 	if got := out.String(); got != "" {
 		t.Errorf("a no-op wrote a log line:\n%s", got)
@@ -980,67 +943,13 @@ func TestInvalidPhoneIsRefusedRegardlessOfTheContext(t *testing.T) {
 	svc, _ := newTestService(t)
 	const bad = "(62)8123456789"
 
-	if err := svc.SendTextContext(ctx, bad, "m"); !errors.Is(
+	if err := svc.SendText(ctx, bad, "m"); !errors.Is(
 		err, ErrInvalidPhone) {
-		t.Errorf("SendTextContext = %v, want ErrInvalidPhone", err)
+		t.Errorf("SendText = %v, want ErrInvalidPhone", err)
 	}
-	err := svc.SendDocumentContext(
+	err := svc.SendDocument(
 		ctx, bad, []byte("%PDF-1.4"), "a.pdf", "application/pdf", "")
 	if !errors.Is(err, ErrInvalidPhone) {
-		t.Errorf("SendDocumentContext = %v, want ErrInvalidPhone", err)
+		t.Errorf("SendDocument = %v, want ErrInvalidPhone", err)
 	}
-}
-
-// The shortcuts add a context and nothing else, so every outcome a test can
-// observe has to be identical between the two forms. Asserting it here is
-// what stops the pair drifting into two implementations.
-func TestShortcutsMatchTheirContextForms(t *testing.T) {
-	t.Parallel()
-
-	ctx := context.Background()
-	const bad = "62.812.3456789"
-
-	t.Run("SendText", func(t *testing.T) {
-		t.Parallel()
-		svc, _ := newTestService(t)
-		for _, c := range []struct{ phone, message string }{
-			{"", "m"},
-			{" + - ", "m"},
-			{testPhone, ""},
-			{bad, "m"},
-			{testPhone, "m"},
-		} {
-			short := svc.SendText(c.phone, c.message)
-			long := svc.SendTextContext(ctx, c.phone, c.message)
-			if !sameError(short, long) {
-				t.Errorf("SendText(%q, %q) = %v, context form = %v",
-					c.phone, c.message, short, long)
-			}
-		}
-	})
-
-	t.Run("SendDocument", func(t *testing.T) {
-		t.Parallel()
-		svc, _ := newTestService(t)
-		pdf := []byte("%PDF-1.4")
-		for _, c := range []struct {
-			phone string
-			data  []byte
-		}{
-			{"", pdf},
-			{testPhone, nil},
-			{bad, pdf},
-			{testPhone, pdf},
-		} {
-			short := svc.SendDocument(
-				c.phone, c.data, "a.pdf", "application/pdf", "")
-			long := svc.SendDocumentContext(
-				ctx, c.phone, c.data, "a.pdf", "application/pdf", "")
-			if !sameError(short, long) {
-				t.Errorf("SendDocument(%q, %d bytes) = %v, "+
-					"context form = %v",
-					c.phone, len(c.data), short, long)
-			}
-		}
-	})
 }

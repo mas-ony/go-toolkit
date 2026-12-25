@@ -140,20 +140,17 @@ func TestIntegrationDate1904IsReadFromTheWorkbook(t *testing.T) {
 	}
 }
 
-// Open calls RawCellValue "the load-bearing option", and until this test
-// nothing noticed if it were turned off.
+// A cell reads as the workbook stores it, not as the sheet DISPLAYS it.
 //
-// The difference only shows on a cell carrying a number FORMAT. Without
-// the option excelize applies that format and hands back what the sheet
-// DISPLAYS — "10/28/95", or whatever the author's locale renders — instead
-// of the serial underneath. Date cannot resolve a formatted string of that
-// shape, and the whole date path would start failing on workbooks that
-// look perfectly ordinary in Excel.
+// The difference only shows on a cell carrying a number FORMAT: with it
+// applied, a date would read as "10/28/95", or whatever the author's
+// locale renders, instead of the serial underneath. Date cannot resolve a
+// formatted string of that shape, and the whole date path would start
+// failing on workbooks that look perfectly ordinary in Excel.
 //
-// A plain unformatted number cannot show this: formatted and raw are the
-// same string there, which is why every other test in the package passes
-// either way.
-func TestIntegrationRawCellValueBypassesTheNumberFormat(t *testing.T) {
+// A plain unformatted number cannot show this: formatted and stored are
+// the same string there.
+func TestIntegrationAFormattedCellReadsAsStored(t *testing.T) {
 	path := xlsxtest.WriteWorkbook(t, "formatted.xlsx",
 		func(t *testing.T, f *excelize.File) {
 			// 14 is Excel's built-in short date format.
@@ -173,8 +170,7 @@ func TestIntegrationRawCellValueBypassesTheNumberFormat(t *testing.T) {
 	got := w.Cell(1, "A")
 	if got != "35000" {
 		t.Fatalf("A1 = %q, want the raw serial 35000 — the cell's "+
-			"number format was applied, which is what RawCellValue "+
-			"exists to prevent", got)
+			"number format was applied", got)
 	}
 
 	// And the consequence: the raw serial is what Date can resolve.
@@ -252,9 +248,8 @@ func TestIntegrationCachedFormulaResultsAreRead(t *testing.T) {
 	if got := w.Cell(1, "D"); got != "6" {
 		t.Errorf("D1 = %q, want 6 — a stored result must be read", got)
 	}
-	// Crucially it is not the formula TEXT: RawCellValue yields the
-	// cached value, and a reader that returned "A1*B1" would break every
-	// generated column.
+	// Crucially it is not the formula TEXT: a reader that returned
+	// "A1*B1" would break every generated column.
 	if got := w.Cell(1, "D"); got == "A1*B1" {
 		t.Error("the formula text was returned instead of its value")
 	}

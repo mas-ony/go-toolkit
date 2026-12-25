@@ -88,9 +88,9 @@
 //
 // # The exported surface
 //
-// New and NewContext for the pool, WithTx and WithTxContext for its
-// transactions — each pair a shortcut and an explicit-context form of one
-// function. ParseDialect, SetDialect and Configure for the wiring above.
+// New for the pool, with NewContext its explicit-context form, and
+// WithTxContext for the pool's transactions. ParseDialect, SetDialect and
+// Configure for the wiring above.
 // SortField, Dialect and the clause helpers named under the two headings
 // below, each of the engine-dependent ones also a method on Dialect.
 // Rejected, which wraps a refused row in ErrRejected, and Duplicate,
@@ -329,7 +329,7 @@
 //
 // # Transactions do not nest
 //
-// database/sql has no savepoints. Calling either entry point from inside fn
+// database/sql has no savepoints. Calling WithTxContext from inside fn
 // checks out a SECOND connection, which then waits on the row locks the
 // first is still holding: a self-deadlock lasting until the lock timeout,
 // not an error. Pass the *sqlx.Tx down through each repository's own WithTx
@@ -376,9 +376,10 @@
 // is. They create and drop their own tables, so the DSNs must point at a
 // scratch database and never at one holding data.
 //
-// What it is FOR is the set of claims above that a string comparison
-// cannot reach: that the clause helpers produce SQL each engine actually
-// accepts, and that two of the four agreements db.go engineers — row counts
+// What it is FOR is the set of claims above that a string comparison cannot
+// reach: that the clause helpers produce SQL each engine actually accepts,
+// that the numbers Rejected reads are the ones a server answers a bad value
+// with, and that two of the four agreements db.go engineers — row counts
 // and time zones — hold against a running server rather than only in the
 // DSN. ClientFoundRows is the clearest case: nothing offline can show that
 // an UPDATE changing no column still reports one row matched. The other two

@@ -80,11 +80,16 @@ type TableSpec[T any, K comparable] struct {
 	// ORed together. Empty means the repository has no search.
 	SearchCols []string
 
-	// SortCols is the ORDER BY allowlist.
+	// SortCols is the ORDER BY allowlist. Fetch adds the key after the
+	// columns a caller names, so rows that are equal in them keep one
+	// order from page to page. A spec that allows the key itself lists
+	// it as Fetch writes it, Alias.Key: SQL Server refuses a column
+	// twice, however each is spelled.
 	SortCols []string
 	// DefaultSort is the ORDER BY used when the caller names none, or
 	// only names columns outside SortCols. It is required: a list read
-	// without it would send a bare ORDER BY.
+	// without it would send a bare ORDER BY. Fetch adds nothing to it,
+	// so end it in the key as well.
 	DefaultSort string
 }
 

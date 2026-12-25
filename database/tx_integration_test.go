@@ -56,12 +56,12 @@ func insertID(ctx context.Context, ext sqlx.ExtContext,
 
 // A committed write is visible from outside the transaction, and a write
 // followed by fn's error is not, with that error returned untouched.
-func TestIntegrationWithTxCommitsAndRollsBack(t *testing.T) {
+func TestIntegrationWithTxContextCommitsAndRollsBack(t *testing.T) {
 	forEachEngine(t, func(t *testing.T, db *sqlx.DB) {
 		table := txFixture(t, db)
 		ctx := context.Background()
 
-		if err := WithTx(db, func(tx *sqlx.Tx) error {
+		if err := WithTxContext(ctx, db, nil, func(tx *sqlx.Tx) error {
 			return insertID(ctx, tx, table, 1)
 		}); err != nil {
 			t.Fatalf("committing tx: %v", err)
@@ -73,7 +73,7 @@ func TestIntegrationWithTxCommitsAndRollsBack(t *testing.T) {
 		// fn's error must come back untouched, because callers match
 		// their own sentinels against it with errors.Is.
 		want := errors.New("no")
-		err := WithTx(db, func(tx *sqlx.Tx) error {
+		err := WithTxContext(ctx, db, nil, func(tx *sqlx.Tx) error {
 			if err := insertID(ctx, tx, table, 2); err != nil {
 				return err
 			}
@@ -92,13 +92,13 @@ func TestIntegrationWithTxCommitsAndRollsBack(t *testing.T) {
 // The panic guard exists so a panicking handler does not abandon a
 // checked-out connection with an open transaction. Both halves are
 // observable here: the row is gone, and the connection is back in the pool.
-func TestIntegrationWithTxRollsBackOnPanic(t *testing.T) {
+func TestIntegrationWithTxContextRollsBackOnPanic(t *testing.T) {
 	forEachEngine(t, func(t *testing.T, db *sqlx.DB) {
 		table := txFixture(t, db)
 		ctx := context.Background()
 
 		p := testutil.CapturePanic(func() {
-			_ = WithTx(db, func(tx *sqlx.Tx) error {
+			_ = WithTxContext(ctx, db, nil, func(tx *sqlx.Tx) error {
 				if err := insertID(ctx, tx, table, 1); err != nil {
 					t.Fatalf("insert: %v", err)
 				}
@@ -135,7 +135,7 @@ func TestIntegrationTxIsPassedDownNotNested(t *testing.T) {
 			return insertID(ctx, ext, table, 11)
 		}
 
-		if err := WithTx(db, func(tx *sqlx.Tx) error {
+		if err := WithTxContext(ctx, db, nil, func(tx *sqlx.Tx) error {
 			if err := repoA(tx); err != nil {
 				return err
 			}
@@ -148,7 +148,7 @@ func TestIntegrationTxIsPassedDownNotNested(t *testing.T) {
 		}
 
 		// A duplicate key in the second call must undo the first.
-		err := WithTx(db, func(tx *sqlx.Tx) error {
+		err := WithTxContext(ctx, db, nil, func(tx *sqlx.Tx) error {
 			if err := insertID(ctx, tx, table, 12); err != nil {
 				return err
 			}
@@ -170,6 +170,9 @@ func TestIntegrationTxIsPassedDownNotNested(t *testing.T) {
 func TestIntegrationCancelledContextRollsBack(t *testing.T) {
 	forEachEngine(t, func(t *testing.T, db *sqlx.DB) {
 		table := txFixture(t, db)
+		// With no idle connection kept, rowCount below gets a new one,
+		// not the one go-mssqldb leaves damaged; see WithTxContext.
+		db.SetMaxIdleConns(0)
 		ctx, cancel := context.WithCancel(context.Background())
 
 		err := WithTxContext(ctx, db, nil, func(tx *sqlx.Tx) error {

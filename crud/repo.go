@@ -201,6 +201,30 @@ func (b BaseRepo[T, K, R]) updateQuery(
 		"\nWHERE " + column(b.spec.Key) + " = " + where
 }
 
+// orderBy is the ORDER BY of a list: the columns of sort that
+// spec.SortCols allows and then the key, or spec.DefaultSort as written
+// when it allows none of them.
+//
+// Rows equal in every column of a sort come in any order, which can
+// differ from page to page, so a list without the key could show one row
+// on two pages and another on none. The key takes the direction of the
+// column before it, because an index on that column serves the sort only
+// when the two agree.
+func (b BaseRepo[T, K, R]) orderBy(sort []database.SortField) string {
+	s := b.spec
+	key := s.Alias + "." + column(s.Key)
+	sort = slices.DeleteFunc(slices.Clone(sort),
+		func(f database.SortField) bool {
+			return !slices.Contains(s.SortCols, f.Col)
+		})
+	if n := len(sort); n > 0 {
+		sort = append(sort,
+			database.SortField{Col: key, Dir: sort[n-1].Dir})
+	}
+	return database.SortClause(sort,
+		slices.Concat(s.SortCols, []string{key}), s.DefaultSort)
+}
+
 // WithTx returns a copy of the repository that executes on tx instead of
 // the connection pool. Namespace and year are carried over, so the With*
 // methods chain in any order.
@@ -387,6 +411,9 @@ func (b BaseRepo[T, K, R]) SortsOn(
 //     inside the COUNT wrapper.
 //  3. Plain list: every matching row.
 //
+// Both lists are sorted by opt.Sort and then by the key; see
+// TableSpec.SortCols.
+//
 // A query with a prefix (see Prepend) runs in mode 1 or 3 only. Asked
 // for a page of one, Fetch returns an error before sending anything.
 func (b BaseRepo[T, K, R]) Fetch(
@@ -409,9 +436,7 @@ func (b BaseRepo[T, K, R]) Fetch(
 		return ReadResult[T]{Items: []T{item}, Total: 1}, nil
 	}
 
-	order := database.SortClause(
-		opt.Sort, b.spec.SortCols, b.spec.DefaultSort)
-	list := q.prefix + query + order
+	list := q.prefix + query + b.orderBy(opt.Sort)
 
 	// A page is counted before PageClause binds its offset and limit, so
 	// the count runs on the filters alone; both modes then fetch alike.

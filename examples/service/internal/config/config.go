@@ -25,9 +25,9 @@
 //     keys are named at startup; a switched-off one is skipped even when
 //     supplied. An absent fiber.auth.mode switches both auth sections
 //     off, as an absent notification.channels switches off every channel.
-//   - notification, fiber.auth, database and fiber.client are optional:
-//     each is validated once any of its keys is supplied, by the file or
-//     the environment.
+//   - notification, fiber.auth, database, fiber.client, fiber.hcaptcha
+//     and fiber.otel are optional: each is validated once any of its keys
+//     is supplied, by the file or the environment.
 //   - Every other section is always validated.
 //
 // fiber.body_limit is checked against fileutil.MaxFileBytes, the upload
@@ -130,12 +130,20 @@ type Config struct {
 	// Client is fiber.client.*: the outbound HTTP client. Optional.
 	Client *config.ClientConfig
 
+	// HCaptcha is fiber.hcaptcha.*: the captcha check on the routes that
+	// mount it. Optional.
+	HCaptcha *config.HCaptchaConfig
+
 	// Limiter is fiber.limiter.*: the per-client rate limit.
 	Limiter *config.LimiterConfig
 
 	// Listen is fiber.listen.*: listener network, TLS, graceful
 	// shutdown and prefork.
 	Listen *config.ListenConfig
+
+	// Otel is fiber.otel.*: whether the OpenTelemetry middleware trusts
+	// a caller's trace. Optional.
+	Otel *config.OtelConfig
 
 	// Recover is fiber.recover.*: recovery from panics in handlers.
 	Recover *config.RecoverConfig
@@ -173,7 +181,9 @@ const multipartAllowance = 1 << 20
 // gap: no channel sends, and no authentication is selected. Both are
 // switches, so what they leave out is decided in inUse. Leaving out
 // database or client means the service uses neither: Database.Configured
-// reports false, and httpclient.New refuses an empty base URL.
+// reports false, and httpclient.New refuses an empty base URL. Leaving
+// out hcaptcha suits a service with no route to guard, and leaving out
+// otel keeps the middleware's own defaults.
 //
 // Every other section that no key switches (see inUse) is validated
 // even when nothing supplied it, so a missing key is reported by name
@@ -183,6 +193,8 @@ var optional = map[string]bool{
 	"auth":         true,
 	"database":     true,
 	"client":       true,
+	"hcaptcha":     true,
+	"otel":         true,
 }
 
 // New reads the YAML file at path, lets the environment override it key
@@ -225,8 +237,10 @@ func New(path string) (*Config, error) {
 		JWT:          config.NewJWTConfig(v),
 		Session:      config.NewSessionConfig(v),
 		Client:       config.NewClientConfig(v),
+		HCaptcha:     config.NewHCaptchaConfig(v),
 		Limiter:      config.NewLimiterConfig(v),
 		Listen:       config.NewListenConfig(v),
+		Otel:         config.NewOtelConfig(v),
 		Recover:      config.NewRecoverConfig(v),
 		RequestID:    config.NewRequestIDConfig(v),
 		Zerolog:      config.NewZerologConfig(v),
@@ -278,8 +292,10 @@ func (c *Config) sectionList() []config.Section {
 		{Name: config.AuthModeSession, Prefix: "fiber.session",
 			Value: c.Session},
 		{Name: "client", Prefix: "fiber.client", Value: c.Client},
+		{Name: "hcaptcha", Prefix: "fiber.hcaptcha", Value: c.HCaptcha},
 		{Name: "limiter", Prefix: "fiber.limiter", Value: c.Limiter},
 		{Name: "listen", Prefix: "fiber.listen", Value: c.Listen},
+		{Name: "otel", Prefix: "fiber.otel", Value: c.Otel},
 		{Name: "recover", Prefix: "fiber.recover", Value: c.Recover},
 		{Name: "requestid", Prefix: "fiber.requestid",
 			Value: c.RequestID},

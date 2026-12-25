@@ -140,8 +140,8 @@ func TestReservedWords(t *testing.T) {
 		count int
 	}{
 		{"tsqlReserved", tsqlReserved, 184},
-		{"mysqlReserved", mysqlReserved, 262},
-		{"mariadbReserved", mariadbReserved, 15},
+		{"mysqlReserved", mysqlReserved, 266},
+		{"mariadbReserved", mariadbReserved, 18},
 	}
 	for _, l := range lists {
 		words := strings.Fields(l.words)
@@ -160,7 +160,7 @@ func TestReservedWords(t *testing.T) {
 	}
 
 	for _, w := range []string{"USER", "FILE", "RANK", "SYSTEM", "ORDER",
-		"OFFSET", "RETURNING", "PORTION"} {
+		"OFFSET", "RETURNING", "PORTION", "VECTOR", "LIBRARY"} {
 		if _, ok := reservedWords[w]; !ok {
 			t.Errorf("reservedWords lacks %s", w)
 		}

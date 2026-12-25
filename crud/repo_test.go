@@ -11,13 +11,13 @@ package crud
 //
 // What the file promises: the statements BaseRepo derives from a
 // TableSpec, reserved names quoted and plain ones bare, and stamps
-// written after the bound columns; the three Fetch modes and the refusal
-// of a prefixed page; sql.ErrNoRows for a write that matched nothing and
-// the "<table>.<Method>" form of every other error; the OnError hook and
-// LogErrors, which see every failure Wrap reports, those of a scoped copy
-// and of a hand-written method included, and never sql.ErrNoRows; the
-// With* copies; and the panics of a TableSpec that describes its key or
-// its stamps inconsistently.
+// written after the bound columns; the three Fetch modes, the key at the
+// end of a sort and the refusal of a prefixed page; sql.ErrNoRows for a
+// write that matched nothing and the "<table>.<Method>" form of every
+// other error; the OnError hook and LogErrors, which see every failure
+// Wrap reports, those of a scoped copy and of a hand-written method
+// included, and never sql.ErrNoRows; the With* copies; and the panics of
+// a TableSpec that describes its key or its stamps inconsistently.
 
 import (
 	"bytes"
@@ -901,13 +901,66 @@ func TestFetchAPageAndAList(t *testing.T) {
 				Args:  []any{"A-3"},
 			},
 			sqltest.Statement{
-				Query: base + "\nORDER BY i.code DESC" + page,
+				Query: base + "\nORDER BY i.code DESC, i.id DESC" + page,
 				Args:  pageArgs,
 			},
 			sqltest.Statement{
 				Query: search,
 				Args:  []any{"%50!%%", "%50!%%"},
 			})
+	})
+}
+
+// A sort ends in the key, once, in the direction of the column before it.
+// Only the allowlist lets a caller name the key, a default sort is used
+// as written, and the caller's fields stay as they were.
+func TestOrderByEndsInTheKey(t *testing.T) {
+	grammars(t, func(t *testing.T, name string) {
+		db := (&fakeDB{}).open(t, name)
+		keyed := itemSpec
+		keyed.SortCols = []string{"i.id", "i.code"}
+		keyed.DefaultSort = "i.title DESC"
+
+		for _, c := range []struct {
+			spec *TableSpec[item, int]
+			sort []database.SortField
+			want string
+		}{
+			{&itemSpec, []database.SortField{{Col: "i.code"}},
+				"i.code ASC, i.id ASC"},
+			{&itemSpec, []database.SortField{
+				{Col: "i.code"}, {Col: "i.title", Dir: "desc"},
+			}, "i.code ASC, i.title DESC, i.id DESC"},
+			{&itemSpec, []database.SortField{
+				{Col: "i.id", Dir: "desc"}, {Col: "i.code"},
+				{Col: "1; DROP TABLE item", Dir: "desc"},
+			}, "i.code ASC, i.id ASC"},
+			{&keyed, []database.SortField{
+				{Col: "i.id", Dir: "desc"}, {Col: "i.code"},
+			}, "i.id DESC, i.code ASC"},
+			{&keyed, []database.SortField{{Col: "i.title"}}, "i.title DESC"},
+			{&keyed, nil, "i.title DESC"},
+		} {
+			given := slices.Clone(c.sort)
+			got := bareRepo(db, c.spec).orderBy(c.sort)
+			if want := "\nORDER BY " + c.want; got != want {
+				t.Errorf("orderBy(%v) = %q, want %q", given, got, want)
+			}
+			if !slices.Equal(c.sort, given) {
+				t.Errorf("orderBy(%v) left the fields %v", given, c.sort)
+			}
+		}
+
+		rank := "o." + database.QuoteIdent("rank")
+		spec := rankedSpec()
+		spec.SortCols = []string{rank}
+		got := bareRepo(db, spec).orderBy([]database.SortField{{Col: rank}})
+		want := pick(name,
+			"\nORDER BY o.`rank` ASC, o.`key` ASC",
+			"\nORDER BY o.[rank] ASC, o.[key] ASC")
+		if got != want {
+			t.Errorf("reserved key: orderBy = %q, want %q", got, want)
+		}
 	})
 }
 

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -509,6 +510,36 @@ func TestUploadLookingNotesNothing(t *testing.T) {
 	}
 	if got := first.PeekAbove("Nama"); got != "" {
 		t.Errorf("peeked above the data and found %q", got)
+	}
+}
+
+// TestUploadPeekAboveWalksAColumnOnce asks on every row of a sheet whose
+// column is empty but for its first cell, each row in a goroutine of its
+// own. A look that walked up from its row each time would make such a
+// sheet cost the square of its rows; one that is answered from what the
+// first look kept allocates nothing.
+func TestUploadPeekAboveWalksAColumnOnce(t *testing.T) {
+	rows := []cells{{"Kode": "A", "Nama": "Ani", "Nilai": 1}}
+	for range 50 {
+		rows = append(rows, cells{"Kode": "B", "Nilai": 2})
+	}
+	s := openUpload(t, upload(t, export, rows...), export)
+
+	var wg sync.WaitGroup
+	for _, row := range s.Rows()[1:] {
+		wg.Go(func() {
+			if got := row.PeekAbove("Nama"); got != "Ani" {
+				t.Errorf("row %d peeked above %q, want Ani", row.Number,
+					got)
+			}
+		})
+	}
+	wg.Wait()
+
+	last := s.Rows()[50]
+	if n := testing.AllocsPerRun(10,
+		func() { last.PeekAbove("Nama") }); n != 0 {
+		t.Errorf("a look at a column already read allocated %v times", n)
 	}
 }
 

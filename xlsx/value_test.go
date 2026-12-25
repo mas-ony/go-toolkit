@@ -57,6 +57,16 @@ func TestDecimal(t *testing.T) {
 		{"1.234.567.", "1234567", false},
 		{"Rp 5.000,-", "5000", false}, // closed by its decimal comma
 		{"5,000.", "5000", false},     // and by its decimal point
+		{"(1.500.000)", "-1500000", false},
+		{"Rp (500)", "-500", false}, // negative, in brackets
+		{"(Rp 1.234,56)", "-1234.56", false},
+		{"(-500)", "-500", false}, // and negative once
+		{"500-", "-500", false},   // its minus behind it
+		{"1.234,56-", "-1234.56", false},
+		{"−500", "-500", false}, // the mathematical minus
+		{"–1.234,5", "-1234.5", false},
+		{"500 (lima ratus)", "500", false}, // brackets around a note
+		{"10-20", "10", false},             // a hyphen inside a range
 		{"abc", "", true},
 	}
 	for _, c := range cases {
@@ -501,6 +511,7 @@ func TestDecimalReadsScientificNotation(t *testing.T) {
 		"1.5E7":    "15000000",
 		"1.5e+07":  "15000000",
 		"-2.5E-1":  "-0.25",
+		"−1.5E3":   "-1500",
 		" 1E3 ":    "1000",
 		".5E1":     "5",
 		"1E65":     "1" + strings.Repeat("0", 65),

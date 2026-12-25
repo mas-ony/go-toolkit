@@ -21,11 +21,10 @@
 //	}
 //
 // Four files, four jobs. workbook.go resolves the layout and hands back
-// a grid. archive.go reads what excelize does not say about the ZIP
-// package underneath: what it would expand to, whether it carries
-// macros, where a sheet's XML really ends, and which cells it merges.
-// value.go turns a cell's text into a typed Go value. link.go turns a
-// hyperlink into a local path to try.
+// a grid. archive.go reads the ZIP package underneath: what it would
+// expand to, whether it carries macros, and what a sheet holds and
+// merges. value.go turns a cell's text into a typed Go value. link.go
+// turns a hyperlink into a local path to try.
 //
 // # Columns are addressed by letter, and that is the whole risk
 //
@@ -70,12 +69,9 @@
 // MaxUnzippedRatio times its own size, is ErrTooLarge, which is what
 // keeps a few megabytes of DEFLATE from asking excelize for gigabytes.
 //
-// After the rows are read, the reading is held against the sheet's own
-// XML. Excelize takes the first fault in a sheet's XML for its end, so a
-// sheet with one character XML does not allow would otherwise come back
-// as its first rows, with no error. Such a sheet is refused with a
-// *TruncatedError naming how far it reads. A fault inside the last row
-// cannot be told from the end of the sheet this way, and passes.
+// A sheet with a fault among its rows, a character XML does not allow or
+// an end that is missing, is refused with a *TruncatedError naming how
+// far it reads, rather than handed back as its first rows.
 //
 // HasMacros says whether the workbook carries a VBA project. Nothing here
 // runs one; the answer is for a caller with a policy on what it accepts.
@@ -85,30 +81,28 @@
 // OpenBytes they arrive as they are. Open puts the path it was given in
 // front of every message, so what is safe to show there is the error
 // errors.Is or errors.As finds inside, and not the text around it. Any
-// other error wraps excelize's own, which can name a temporary file on
+// other error can wrap excelize's own, which can name a temporary file on
 // the host.
 //
 // # Cells are read as stored, and formulas as their last result
 //
-// The sheet is read with RawCellValue, so a cell yields what is stored
-// rather than what the sheet displays. A date comes back as its serial
-// number instead of whatever the cell's number format renders it as, which
-// is what makes Date able to resolve it at all.
+// A cell yields what the workbook stores rather than what the sheet
+// displays. A date comes back as its serial number instead of whatever the
+// cell's number format renders it as, which is what makes Date able to
+// resolve it at all.
 //
-// The second fact holds whatever the options, and it is the easier one to
-// be caught by. A formula cell yields its CACHED result, never the formula
-// text, and a workbook saved by a script rather than by Excel carries no
-// cached values, so every generated column in it reads as empty. That is
-// not a missing value in the source data, and a caller that treats blank as
-// missing will quietly under-count a file nobody can see anything wrong
-// with. If a whole column comes back empty, this is the first thing to
-// check.
+// The second fact is the easier one to be caught by. A formula cell yields
+// its CACHED result, never the formula text, and a workbook saved by a
+// script rather than by Excel carries no cached values, so every generated
+// column in it reads as empty. That is not a missing value in the source
+// data, and a caller that treats blank as missing will quietly under-count
+// a file nobody can see anything wrong with. If a whole column comes back
+// empty, this is the first thing to check.
 //
-// A character the XML cannot carry as itself, a carriage return among
-// them, is stored as an escape, _x000D_. Excelize decodes it in some
-// cells and not in others, and the cell does not say which it was, so
-// Unescape is the caller's to apply to the text columns of a sheet that
-// shows them.
+// A character the XML cannot carry as itself, a carriage return among them,
+// is stored as an escape, _x000D_. Open decodes it in some cells and not in
+// others, and the cell does not say which it was, so Unescape is the
+// caller's to apply to the text columns of a sheet that shows them.
 //
 // # Ambiguity is resolved by rule, and each rule is a guess
 //
@@ -172,10 +166,10 @@
 // Open reads the whole sheet into memory at once rather than handing it
 // over a row at a time, which buys a random-access grid that the header
 // check and the row loop can both index into. What is kept is the text of
-// the cells, with a cell that repeats the cell above it sharing that
-// cell's text, so a sheet costs about what it holds. A few thousand rows
-// kept by hand cost nothing; an export of a hundred thousand rows by
-// forty-five columns, 20 MB as uploaded, is held in about 130 MB.
+// the filled cells, a repeated text once, so a sheet costs about what its
+// file holds, whoever wrote it. A few thousand rows kept by hand cost
+// nothing; an export of a hundred thousand rows by forty-five columns,
+// 20 MB as uploaded, is held in about 120 MB.
 //
 // Excelize's own model of a sheet, a struct for every cell, is many times
 // larger — about three gigabytes for that same export — and Open never
@@ -201,9 +195,9 @@
 // selection against a real file, and every conversion in value.go and
 // link.go on the text a cell holds. It also takes those workbooks apart:
 // an archive declaring sizes it does not hold for the cap, a sheet given
-// a character XML does not allow for the truncation, and the scan fed the
-// same XML whole, in pieces and a byte at a time, since a tag falling
-// across two writes is the ordinary case.
+// a character XML does not allow for the truncation, and files of a few
+// kilobytes written to take hundreds of megabytes for the memory. What a
+// cell yields is held against the rows excelize itself reads.
 //
 // workbook_integration_test.go covers what that suite does not reach. Each
 // case produces a WRONG ANSWER rather than an error, which is why each is

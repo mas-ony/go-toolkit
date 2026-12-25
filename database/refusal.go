@@ -90,6 +90,11 @@ func Duplicate(err error) bool {
 // the others, when err is either engine's answer to a row the table
 // refused. kind is nil for every other error. Rejected and Duplicate
 // both read err through it, so the two cannot disagree on a number.
+//
+// SQL Server has a number of its own for most of the types a value is
+// converted to. The numbers for a value no conversion exists for, 206 and
+// 257, are left out: they fault the type the program sent, so every row
+// would get the same answer.
 func refusal(err error) (message string, kind error) {
 	var sqlServer mssql.Error
 	if errors.As(err, &sqlServer) {
@@ -98,7 +103,8 @@ func refusal(err error) (message string, kind error) {
 			return sqlServer.Message, ErrDuplicate
 		case 515, // NULL in a NOT NULL column
 			2628, 8152, // value too long
-			8114, 8115, // wrong type, out of range
+			8114, 235, 241, 245, 293, 295, 8169, // value of the wrong type
+			8115, 220, 232, 242, 244, 248, // value out of range
 			547: // FOREIGN KEY or CHECK constraint
 			return sqlServer.Message, ErrRejected
 		}
@@ -109,12 +115,12 @@ func refusal(err error) (message string, kind error) {
 		case 1062: // duplicate key
 			return mySQL.Message, ErrDuplicate
 		case 1048, // NULL in a NOT NULL column
-			1406,       // value too long
-			1366, 1292, // value of the wrong type
+			1406,                   // value too long
+			1366, 1292, 1265, 3140, // value of the wrong type
 			1264,       // value out of range
 			1451, 1452, // foreign key: parent in use, parent missing
 			1217, 1216, // the same, for an account without DDL rights
-			3819: // CHECK constraint
+			3819, 4025: // CHECK constraint, on MySQL and on MariaDB
 			return mySQL.Message, ErrRejected
 		}
 	}

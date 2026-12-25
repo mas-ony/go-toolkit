@@ -14,6 +14,7 @@ import (
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/client"
 	"github.com/mas-ony/go-toolkit/config"
+	"github.com/mas-ony/go-toolkit/digest"
 	"github.com/mas-ony/go-toolkit/internal/upstream"
 	"github.com/mas-ony/go-toolkit/response"
 	"github.com/rs/zerolog"
@@ -114,6 +115,11 @@ type Client struct {
 
 	retries int
 	noRetry map[string]bool
+
+	// username and password answer a Digest challenge; see the package
+	// documentation. Empty username: a 401 is returned unanswered.
+	username string
+	password string
 
 	log zerolog.Logger
 }
@@ -321,6 +327,13 @@ func New(cfg *config.ClientConfig, opt Options) (*Client, error) {
 		return nil, err
 	}
 
+	// ClientConfig.Validate refuses this pair too, by key. A config built
+	// from a command's own flags reaches here without it.
+	if cfg.Token != "" && (cfg.Username != "" || cfg.Password != "") {
+		return nil, errors.New("a bearer token and a digest login are two " +
+			"credentials for one server: keep the one it takes")
+	}
+
 	hc := client.New()
 	hc.SetHeader(fiber.HeaderAccept, fiber.MIMEApplicationJSON)
 
@@ -365,17 +378,25 @@ func New(cfg *config.ClientConfig, opt Options) (*Client, error) {
 	retries := max(cfg.Retries, 0)
 
 	return &Client{
-		base:    u,
-		hc:      hc,
-		suffix:  opt.TrimPathSuffix,
-		retries: retries,
-		noRetry: noRetry,
-		log:     opt.Log,
+		base:     u,
+		hc:       hc,
+		suffix:   opt.TrimPathSuffix,
+		retries:  retries,
+		noRetry:  noRetry,
+		username: cfg.Username,
+		password: cfg.Password,
+		log:      opt.Log,
 	}, nil
 }
 
-// send makes one attempt and hands back the status and a copy of the
-// body.
+// send makes one attempt and hands back the status, a copy of the body,
+// the Digest challenge a 401 carries, if any, and the target it asked for,
+// path and query. auth, when not empty, is the Authorization header of this
+// attempt: the answer to that challenge.
+//
+// The target is read from the request after it went out, because the
+// transport rewrites some on the way: it resolves dot segments, collapses
+// slashes and escapes by rules of its own, which are not net/url's.
 //
 // The copy is what the rest of Do stands on: the transport pools its
 // response buffers, and Close returns the one behind Body for reuse, so
@@ -394,8 +415,8 @@ func (c *Client) send(
 	ctx context.Context,
 	method, rawURL string,
 	body []byte,
-	contentType string,
-) (int, []byte, error) {
+	contentType, auth string,
+) (status int, payload []byte, challenge, target string, err error) {
 	req := c.hc.R().SetContext(ctx).SetURL(rawURL).SetMethod(method)
 	// The transport labels any body it is handed
 	// application/octet-stream when nothing else set a content type, so
@@ -409,10 +430,13 @@ func (c *Client) send(
 	if contentType != "" {
 		req.SetHeader(fiber.HeaderContentType, contentType)
 	}
+	if auth != "" {
+		req.SetHeader(fiber.HeaderAuthorization, auth)
+	}
 
 	resp, err := req.Send()
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, "", "", err
 	}
 	defer resp.Close()
 
@@ -423,12 +447,47 @@ func (c *Client) send(
 	// the cap rules out is carrying it past resp.Close() and holding it for
 	// the length of the error path. The message a caller sees is shorter
 	// still: see maxMessageRunes.
-	status := resp.StatusCode()
-	payload := resp.Body()
+	status = resp.StatusCode()
+	payload = resp.Body()
 	if !upstream.IsSuccess(status) && len(payload) > upstream.MaxAnswerBytes {
 		payload = payload[:upstream.MaxAnswerBytes]
 	}
-	return status, bytes.Clone(payload), nil
+	target = string(req.RawRequest.URI().RequestURI())
+	return status, bytes.Clone(payload), digestChallenge(resp), target, nil
+}
+
+// digestChallenge returns the first Digest challenge of a 401 that the
+// client can answer, and "" for any other response. A server offering
+// several schemes or algorithms sends a header for each, so every one is
+// looked at. When none can be answered, the first Digest one is still
+// returned, so that the error answering it names the fault.
+func digestChallenge(resp *client.Response) string {
+	if resp.StatusCode() != fiber.StatusUnauthorized {
+		return ""
+	}
+	refused := ""
+	for _, h := range resp.RawResponse.Header.PeekAll(
+		fiber.HeaderWWWAuthenticate) {
+		_, err := digest.ParseChallenge(string(h))
+		if err == nil {
+			return string(h)
+		}
+		if refused == "" && !errors.Is(err, digest.ErrNotDigest) {
+			refused = string(h)
+		}
+	}
+	return refused
+}
+
+// answer returns the Authorization header that logs in to a Digest
+// challenge for one request. target is the one send reports, since the
+// server hashes the target it received.
+func (c *Client) answer(method, target, challenge string) (string, error) {
+	ch, err := digest.ParseChallenge(challenge)
+	if err != nil {
+		return "", err
+	}
+	return ch.Answer(method, target, c.username, c.password)
 }
 
 // WithBaseURL returns a client for another base URL. It shares this
@@ -531,9 +590,18 @@ func (c *Client) URL(path string, query url.Values) string {
 // 2xx carrying success:false returns nil from here and is the caller's
 // to notice.
 //
-// A 2xx with an empty body and a non-nil out is a decode error, not a
-// success. An endpoint that answers 204, or 200 with nothing, has to be
-// called with a nil out.
+// out may instead be a *[]byte, which receives the body as it arrived,
+// undecoded: a photo, a file, anything that is not JSON. It is a copy, so
+// it outlives the transport's buffers.
+//
+// A 2xx with an empty body and any other non-nil out is a decode error,
+// not a success. An endpoint that answers 204, or 200 with nothing, has
+// to be called with a nil out or a *[]byte.
+//
+// A 401 carrying a Digest challenge is answered with the section's
+// username and password, at once and once; the package documentation
+// says why that costs no attempt and why a refused answer is not
+// retried.
 //
 // body is a byte slice rather than an io.Reader precisely so a retry
 // can replay it. A Reader is consumed by the first attempt, and the
@@ -617,9 +685,22 @@ func (c *Client) Do(
 			}
 		}
 
-		status, payload, err := c.send(
-			ctx, method, rawURL, body, contentType)
+		status, payload, challenge, target, err := c.send(
+			ctx, method, rawURL, body, contentType, "")
+		if err == nil && challenge != "" && c.username != "" {
+			auth, aerr := c.answer(method, target, challenge)
+			if aerr != nil {
+				return fmt.Errorf("%s: answering the digest challenge: %w",
+					call, aerr)
+			}
+			status, payload, _, _, err = c.send(
+				ctx, method, rawURL, body, contentType, auth)
+		}
 		if err != nil {
+			// The transport can meet the deadline before ctx does.
+			if errors.Is(err, client.ErrTimeoutOrCancel) {
+				<-ctx.Done()
+			}
 			if ctx.Err() != nil {
 				// The caller's deadline, not a transient failure.
 				return upstream.StepErr(ctx, call, ctx.Err())
@@ -630,6 +711,10 @@ func (c *Client) Do(
 
 		if upstream.IsSuccess(status) {
 			if out == nil {
+				return nil
+			}
+			if raw, ok := out.(*[]byte); ok {
+				*raw = payload
 				return nil
 			}
 			if err := json.Unmarshal(payload, out); err != nil {

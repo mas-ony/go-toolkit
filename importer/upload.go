@@ -5,10 +5,12 @@ package importer
 // caption of their columns.
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/mas-ony/go-toolkit/datetime"
 	"github.com/mas-ony/go-toolkit/ptr"
@@ -70,6 +72,12 @@ type Sheet struct {
 	// cols holds the layout's columns by their captions, as the layout
 	// spells them, each named by its caption.
 	cols map[string]uploadColumn
+
+	// above holds what PeekAbove answers for each row from first on, by
+	// caption, once it was asked under that caption. mu guards it: two
+	// goroutines may each be reading a row of their own.
+	mu    sync.Mutex
+	above map[string][]string
 }
 
 // UploadLayout describes the sheet an UploadDataset reads: the first
@@ -216,6 +224,7 @@ func OpenUpload(workbook []byte, l UploadLayout) (*Sheet, error) {
 		first: layout.FirstRow,
 		title: l.Title,
 		cols:  make(map[string]uploadColumn, len(header)),
+		above: make(map[string][]string),
 	}
 	for i, c := range header {
 		c.Purpose = l.Header[i]
@@ -345,14 +354,25 @@ func (r *Row) Peek(caption string) string {
 // is not empty, or "" when there is none in the data. It is how a cell
 // merged down several rows is read from a row below its first: the
 // workbook keeps the text on the first row alone.
+//
+// The first call for a caption goes down its whole column and keeps what
+// it finds, so asking on every row costs one reading of the column rather
+// than a walk up from each row.
 func (r *Row) PeekAbove(caption string) string {
-	for n := r.Number - 1; n >= r.sheet.first; n-- {
-		above := Row{Number: n, sheet: r.sheet}
-		if text := above.Peek(caption); text != "" {
-			return text
+	s := r.sheet
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	above, known := s.above[caption]
+	if !known {
+		text := ""
+		for n := s.first; n <= s.rows[len(s.rows)-1].Number; n++ {
+			above = append(above, text)
+			row := Row{Number: n, sheet: s}
+			text = cmp.Or(row.Peek(caption), text)
 		}
+		s.above[caption] = above
 	}
-	return ""
+	return above[r.Number-s.first]
 }
 
 // Name returns the name of the sheet that was read.

@@ -1037,6 +1037,12 @@ func Write(
 	}
 
 	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	if errors.Is(err, fs.ErrNotExist) {
+		// A Remove took the emptied directory away meanwhile.
+		if _, err = recordDir(uploadDir, id); err == nil {
+			tmp, err = os.CreateTemp(dir, ".tmp-*")
+		}
+	}
 	if err != nil {
 		return "", fmt.Errorf("creating temp file in %q: %w", dir, err)
 	}

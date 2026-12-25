@@ -49,6 +49,9 @@ const (
 
 	// testBotToken has the shape BotFather issues and is worth nothing.
 	testBotToken = "123456789:AAFakeTokenForTests_0123456789abcdefg"
+
+	// testHCaptchaSecret stands in for the secret hCaptcha issues a site.
+	testHCaptchaSecret = "0xFakeSecretForTests"
 )
 
 // base is a small configuration New accepts once the credentials come
@@ -335,6 +338,7 @@ func logSource(t *testing.T, c *Config) string {
 func TestCommittedConfigLoads(t *testing.T) {
 	credentials(t)
 	t.Setenv("FIBER_JWT_SECRET", jwtMode["FIBER_JWT_SECRET"])
+	t.Setenv("FIBER_HCAPTCHA_SECRET_KEY", testHCaptchaSecret)
 	if _, err := New(committedConfig); err != nil {
 		t.Fatalf("%s does not load:\n%v", committedConfig, err)
 	}
@@ -348,6 +352,7 @@ func TestCommittedConfigLoads(t *testing.T) {
 func TestCommittedChannelSectionsAreValid(t *testing.T) {
 	credentials(t)
 	t.Setenv("FIBER_JWT_SECRET", jwtMode["FIBER_JWT_SECRET"])
+	t.Setenv("FIBER_HCAPTCHA_SECRET_KEY", testHCaptchaSecret)
 	t.Setenv("NOTIFICATION_CHANNELS", "whatsapp,email,telegram")
 	t.Setenv("NOTIFICATION_TELEGRAM_TOKEN", testBotToken)
 
@@ -663,8 +668,10 @@ func TestLogShowsWhatIsInUse(t *testing.T) {
 			"notification.channels>",
 		"email": "<inactive: email is not in " +
 			"notification.channels>",
-		"jwt":    "<inactive: fiber.auth.mode is session>",
-		"client": "<not configured>",
+		"jwt":      "<inactive: fiber.auth.mode is session>",
+		"client":   "<not configured>",
+		"hcaptcha": "<not configured>",
+		"otel":     "<not configured>",
 	})
 	for _, name := range []string{
 		"app", "database", "fiber", "auth", "session", "limiter",

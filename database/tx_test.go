@@ -29,7 +29,6 @@ import (
 type fakeDB struct {
 	mu   sync.Mutex
 	opts []driver.TxOptions
-	ctx  context.Context
 	counts
 
 	// Injected failures, set before open and not mutated afterwards.
@@ -67,12 +66,11 @@ type counts struct {
 	rollbacks int
 }
 
-// snapshotResult is a consistent copy of the fake's counters, the options
-// BEGIN saw, and the context it was handed.
+// snapshotResult is a consistent copy of the fake's counters and the options
+// BEGIN saw.
 type snapshotResult struct {
 	counts
 	opts []driver.TxOptions
-	ctx  context.Context
 }
 
 // errReadOnlyUnsupported reproduces go-mssqldb's own message so the assertion
@@ -131,7 +129,6 @@ func (f *fakeDB) snapshot() snapshotResult {
 	return snapshotResult{
 		counts: f.counts,
 		opts:   append([]driver.TxOptions(nil), f.opts...),
-		ctx:    f.ctx,
 	}
 }
 
@@ -170,10 +167,10 @@ func (c *fakeConn) Begin() (driver.Tx, error) {
 	return c.BeginTx(context.Background(), driver.TxOptions{})
 }
 
-// BeginTx records the options and context it was handed, then applies the
-// injected failures in the order go-mssqldb checks the same things.
+// BeginTx records the options it was handed, then applies the injected
+// failures in the order go-mssqldb checks the same things.
 func (c *fakeConn) BeginTx(
-	ctx context.Context,
+	_ context.Context,
 	opts driver.TxOptions,
 ) (driver.Tx, error) {
 	f := c.db
@@ -181,7 +178,6 @@ func (c *fakeConn) BeginTx(
 	defer f.mu.Unlock()
 
 	f.opts = append(f.opts, opts)
-	f.ctx = ctx
 
 	// Mirrors go-mssqldb, which refuses the flag before reading any other
 	// option — including before the isolation level, so a call that is wrong
@@ -245,21 +241,21 @@ func (t *fakeTx) Rollback() error {
 // TestNestedCallChecksOutASecondConnection pins the mechanism that leads to it
 // instead, which is the part this package controls.
 
-// TestWithTxCommitsOnSuccess covers the happy path, including the negative
-// half: Rollback must not be called at all when Commit succeeds.
+// TestWithTxContextCommitsOnSuccess covers the happy path, including the
+// negative half: Rollback must not be called at all when Commit succeeds.
 //
 // A conditional rollback that fired unconditionally would still return the
 // right error to callers — the second Rollback is a harmless ErrTxDone — so
 // the call count is the only thing that distinguishes correct from merely
 // working.
-func TestWithTxCommitsOnSuccess(t *testing.T) {
+func TestWithTxContextCommitsOnSuccess(t *testing.T) {
 	t.Parallel()
 
 	f := newFakeDB()
 	db := f.open(t)
 
 	called := false
-	err := WithTx(db, func(tx *sqlx.Tx) error {
+	err := WithTxContext(t.Context(), db, nil, func(tx *sqlx.Tx) error {
 		called = true
 		if tx == nil {
 			t.Error("fn received a nil *sqlx.Tx")
@@ -267,7 +263,7 @@ func TestWithTxCommitsOnSuccess(t *testing.T) {
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("WithTx: %v", err)
+		t.Fatalf("WithTxContext: %v", err)
 	}
 	if !called {
 		t.Fatal("fn was never called")
@@ -277,10 +273,10 @@ func TestWithTxCommitsOnSuccess(t *testing.T) {
 	assertConnectionsReturned(t, db)
 }
 
-// TestWithTxRollsBackAndReturnsFnError checks the ordinary failure path: fn's
-// error reaches the caller unchanged (errors.Is identity, not a wrapped
-// lookalike) and Commit is never attempted.
-func TestWithTxRollsBackAndReturnsFnError(t *testing.T) {
+// TestWithTxContextRollsBackAndReturnsFnError checks the ordinary failure
+// path: fn's error reaches the caller unchanged (errors.Is identity, not a
+// wrapped lookalike) and Commit is never attempted.
+func TestWithTxContextRollsBackAndReturnsFnError(t *testing.T) {
 	t.Parallel()
 
 	sentinel := errors.New("repository: constraint violated")
@@ -288,7 +284,7 @@ func TestWithTxRollsBackAndReturnsFnError(t *testing.T) {
 	f := newFakeDB()
 	db := f.open(t)
 
-	err := WithTx(db, func(*sqlx.Tx) error { return sentinel })
+	err := WithTxContext(t.Context(), db, nil, func(*sqlx.Tx) error { return sentinel })
 	if !errors.Is(err, sentinel) {
 		t.Fatalf("got %v, want the error fn returned", err)
 	}
@@ -297,14 +293,14 @@ func TestWithTxRollsBackAndReturnsFnError(t *testing.T) {
 	assertConnectionsReturned(t, db)
 }
 
-// TestWithTxWrapsBeginError checks the first return in the function.
+// TestWithTxContextWrapsBeginError checks the first return in the function.
 //
 // The wrap must preserve the cause — a failed BEGIN is almost always a pool or
 // connectivity problem, and errors.Is on the driver's sentinel is how a caller
 // tells that apart from a business failure. The prefix is asserted too, since
 // it is the only thing in the message that says which of the three round trips
 // failed.
-func TestWithTxWrapsBeginError(t *testing.T) {
+func TestWithTxContextWrapsBeginError(t *testing.T) {
 	t.Parallel()
 
 	sentinel := errors.New("driver: no connection available")
@@ -314,12 +310,12 @@ func TestWithTxWrapsBeginError(t *testing.T) {
 	db := f.open(t)
 
 	fnRan := false
-	err := WithTx(db, func(*sqlx.Tx) error {
+	err := WithTxContext(t.Context(), db, nil, func(*sqlx.Tx) error {
 		fnRan = true
 		return nil
 	})
 	if err == nil {
-		t.Fatal("WithTx succeeded despite a failing BEGIN")
+		t.Fatal("WithTxContext succeeded despite a failing BEGIN")
 	}
 	if !errors.Is(err, sentinel) {
 		t.Errorf("got %v, want an error wrapping the driver's cause", err)
@@ -337,15 +333,15 @@ func TestWithTxWrapsBeginError(t *testing.T) {
 	assertConnectionsReturned(t, db)
 }
 
-// TestWithTxReturnsCommitError covers the last line of the function and the
-// subtlest claim in its doc comment: after a failed Commit, the deferred
-// Rollback runs but reaches the driver ZERO times.
+// TestWithTxContextReturnsCommitError covers the last line of the function
+// and its subtlest property: after a failed Commit, the deferred Rollback
+// runs but reaches the driver ZERO times.
 //
 // database/sql marks the Tx done the moment Commit returns, success or
 // failure, so tx.Rollback() short-circuits to sql.ErrTxDone before touching
 // the connection. The rollback count is the assertion that proves it — without
 // it, "harmless no-op" is a claim about code nobody has watched execute.
-func TestWithTxReturnsCommitError(t *testing.T) {
+func TestWithTxContextReturnsCommitError(t *testing.T) {
 	t.Parallel()
 
 	sentinel := errors.New("driver: commit failed")
@@ -354,7 +350,7 @@ func TestWithTxReturnsCommitError(t *testing.T) {
 	f.commitErr = sentinel
 	db := f.open(t)
 
-	err := WithTx(db, func(*sqlx.Tx) error { return nil })
+	err := WithTxContext(t.Context(), db, nil, func(*sqlx.Tx) error { return nil })
 	if !errors.Is(err, sentinel) {
 		t.Fatalf("got %v, want the commit error", err)
 	}
@@ -363,8 +359,8 @@ func TestWithTxReturnsCommitError(t *testing.T) {
 	assertConnectionsReturned(t, db)
 }
 
-// TestWithTxRollsBackAndRepanics is the guard that keeps a panicking handler
-// from leaking a connection.
+// TestWithTxContextRollsBackAndRepanics is the guard that keeps a panicking
+// handler from leaking a connection.
 //
 // Both halves matter. The rollback returns the checked-out connection to the
 // pool, without which repeated panics exhaust MaxOpenConns and the service
@@ -374,7 +370,7 @@ func TestWithTxReturnsCommitError(t *testing.T) {
 //
 // The panic value is compared by identity so that a helper "improving" it into
 // a wrapped error fails here.
-func TestWithTxRollsBackAndRepanics(t *testing.T) {
+func TestWithTxContextRollsBackAndRepanics(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -394,7 +390,8 @@ func TestWithTxRollsBackAndRepanics(t *testing.T) {
 			db := f.open(t)
 
 			got := testutil.CapturePanic(func() {
-				_ = WithTx(db, func(*sqlx.Tx) error { panic(tc.value) })
+				_ = WithTxContext(t.Context(), db, nil,
+					func(*sqlx.Tx) error { panic(tc.value) })
 			})
 			if got != tc.value {
 				t.Fatalf(
@@ -409,17 +406,17 @@ func TestWithTxRollsBackAndRepanics(t *testing.T) {
 	}
 }
 
-// TestWithTxHandlesRuntimePanics checks the same guard against a panic nobody
-// wrote deliberately, since that is the realistic case: a nil map write or a
-// slice bounds error inside a repository call.
-func TestWithTxHandlesRuntimePanics(t *testing.T) {
+// TestWithTxContextHandlesRuntimePanics checks the same guard against a panic
+// nobody wrote deliberately, since that is the realistic case: a nil map
+// write or a slice bounds error inside a repository call.
+func TestWithTxContextHandlesRuntimePanics(t *testing.T) {
 	t.Parallel()
 
 	f := newFakeDB()
 	db := f.open(t)
 
 	got := testutil.CapturePanic(func() {
-		_ = WithTx(db, func(*sqlx.Tx) error {
+		_ = WithTxContext(t.Context(), db, nil, func(*sqlx.Tx) error {
 			var m map[string]int
 			m["boom"] = 1 // assignment to entry in nil map
 			return nil
@@ -462,7 +459,8 @@ func TestRollbackErrorsAreDiscardedNotReturned(t *testing.T) {
 		f.rollbackErr = rollbackFailure
 		db := f.open(t)
 
-		err := WithTx(db, func(*sqlx.Tx) error { return fnFailure })
+		err := WithTxContext(t.Context(), db, nil,
+			func(*sqlx.Tx) error { return fnFailure })
 		if !errors.Is(err, fnFailure) {
 			t.Fatalf("got %v, want fn's error", err)
 		}
@@ -485,7 +483,8 @@ func TestRollbackErrorsAreDiscardedNotReturned(t *testing.T) {
 		db := f.open(t)
 
 		got := testutil.CapturePanic(func() {
-			_ = WithTx(db, func(*sqlx.Tx) error { panic(panicValue) })
+			_ = WithTxContext(t.Context(), db, nil,
+				func(*sqlx.Tx) error { panic(panicValue) })
 		})
 		if got != panicValue {
 			t.Fatalf("recovered %#v, want the original panic value %#v",
@@ -516,7 +515,7 @@ func TestNamedReturnRoutesEveryPathThroughOneRollback(t *testing.T) {
 	}{
 		{"fn error", nil, errors.New("fn"), 1},
 
-		// Tx already done; see TestWithTxReturnsCommitError.
+		// Tx already done; see TestWithTxContextReturnsCommitError.
 		{"commit error", errors.New("commit"), nil, 0},
 
 		{"success", nil, nil, 0},
@@ -530,7 +529,8 @@ func TestNamedReturnRoutesEveryPathThroughOneRollback(t *testing.T) {
 			f.commitErr = tc.commitErr
 			db := f.open(t)
 
-			err := WithTx(db, func(*sqlx.Tx) error { return tc.fnErr })
+			err := WithTxContext(t.Context(), db, nil,
+				func(*sqlx.Tx) error { return tc.fnErr })
 			wantErr := tc.fnErr != nil || tc.commitErr != nil
 			if (err != nil) != wantErr {
 				t.Fatalf("error: got %v, want error=%t", err, wantErr)
@@ -546,43 +546,25 @@ func TestNamedReturnRoutesEveryPathThroughOneRollback(t *testing.T) {
 	}
 }
 
-// TestWithTxUsesBackgroundContextAndNoOptions pins what the shortcut form
-// delegates.
-//
-// The context assertion works because context.Background().Done() is nil — a
-// context that can never be cancelled. That is the exact property the doc
-// comment claims (nothing can cancel a WithTx transaction early), and it is
-// invisible from the caller's side.
-//
-// The options assertion is that database/sql turns a nil *sql.TxOptions into a
-// zero driver.TxOptions, which go-mssqldb reads as "leave the session's
-// isolation level alone" — READ COMMITTED on SQL Server.
-func TestWithTxUsesBackgroundContextAndNoOptions(t *testing.T) {
+// TestWithTxContextNilOptionsKeepTheDefaults checks that nil opts reach the
+// driver as a zero driver.TxOptions, which go-mssqldb reads as "leave the
+// session's isolation level alone" — READ COMMITTED on SQL Server.
+func TestWithTxContextNilOptionsKeepTheDefaults(t *testing.T) {
 	t.Parallel()
 
 	f := newFakeDB()
 	db := f.open(t)
 
-	if err := WithTx(db, func(*sqlx.Tx) error { return nil }); err != nil {
-		t.Fatalf("WithTx: %v", err)
+	err := WithTxContext(t.Context(), db, nil,
+		func(*sqlx.Tx) error { return nil })
+	if err != nil {
+		t.Fatalf("WithTxContext: %v", err)
 	}
 
-	s := f.snapshot()
-	begin := testutil.Only(t, "BEGINs", s.opts)
-	wantDefault := driver.IsolationLevel(sql.LevelDefault)
-	if got := begin.Isolation; got != wantDefault {
-		t.Errorf("isolation: got %v, want LevelDefault — nil opts must not "+
-			"change the session", got)
-	}
-	if begin.ReadOnly {
-		t.Error("ReadOnly: got true, want false")
-	}
-	if s.ctx == nil {
-		t.Fatal("the driver never saw a context")
-	}
-	if s.ctx.Done() != nil {
-		t.Error("the transaction was started with a cancellable context; " +
-			"WithTx must pass context.Background()")
+	begin := testutil.Only(t, "BEGINs", f.snapshot().opts)
+	if begin != (driver.TxOptions{}) {
+		t.Errorf("options: got %+v, want none — nil opts must not change "+
+			"the session", begin)
 	}
 }
 
@@ -675,7 +657,7 @@ func TestWithTxContextSurfacesReadOnlyRejection(t *testing.T) {
 }
 
 // TestCancelledContextRollsBackWithoutWaitingForFn is the test for the claim
-// that separates WithTxContext from WithTx.
+// that ctx governs the whole transaction, not just the BEGIN.
 //
 // The point is not that the transaction eventually ends — every path does
 // that. It is that database/sql's own goroutine rolls back AT CANCELLATION,
@@ -750,7 +732,7 @@ func TestAlreadyCancelledContextFailsAtBegin(t *testing.T) {
 }
 
 // TestNestedCallChecksOutASecondConnection pins the mechanism behind the
-// "Still no nesting" section.
+// "Transactions do not nest" section.
 //
 // On a real server the second connection blocks on the row locks the outer
 // transaction holds, and the request hangs until the lock timeout — a
@@ -768,11 +750,11 @@ func TestNestedCallChecksOutASecondConnection(t *testing.T) {
 	f := newFakeDB()
 	db := f.open(t)
 
-	err := WithTx(db, func(*sqlx.Tx) error {
-		return WithTx(db, func(*sqlx.Tx) error { return nil })
+	err := WithTxContext(t.Context(), db, nil, func(*sqlx.Tx) error {
+		return WithTxContext(t.Context(), db, nil, func(*sqlx.Tx) error { return nil })
 	})
 	if err != nil {
-		t.Fatalf("WithTx: %v", err)
+		t.Fatalf("WithTxContext: %v", err)
 	}
 
 	s := f.snapshot()
@@ -807,14 +789,14 @@ func TestPassingTheTxDownIsTheSupportedPattern(t *testing.T) {
 		return nil
 	}
 
-	err := WithTx(db, func(tx *sqlx.Tx) error {
+	err := WithTxContext(t.Context(), db, nil, func(tx *sqlx.Tx) error {
 		if err := step(tx); err != nil {
 			return err
 		}
 		return step(tx)
 	})
 	if err != nil {
-		t.Fatalf("WithTx: %v", err)
+		t.Fatalf("WithTxContext: %v", err)
 	}
 
 	s := f.snapshot()
@@ -822,36 +804,4 @@ func TestPassingTheTxDownIsTheSupportedPattern(t *testing.T) {
 		t.Errorf("connections opened: got %d, want 1", s.connects)
 	}
 	f.assert(t, counts{begins: 1, commits: 1, rollbacks: 0})
-}
-
-// TestWithTxDelegatesToWithTxContext checks the two entry points agree on
-// everything a caller can observe, so the shortcut cannot drift into its own
-// half-maintained copy of the logic.
-func TestWithTxDelegatesToWithTxContext(t *testing.T) {
-	t.Parallel()
-
-	sentinel := errors.New("fn failed")
-
-	direct := newFakeDB()
-	directDB := direct.open(t)
-	directErr := WithTxContext(
-		context.Background(), directDB, nil,
-		func(*sqlx.Tx) error { return sentinel })
-
-	shortcut := newFakeDB()
-	shortcutDB := shortcut.open(t)
-	shortcutErr := WithTx(
-		shortcutDB, func(*sqlx.Tx) error { return sentinel })
-
-	if !errors.Is(directErr, sentinel) || !errors.Is(shortcutErr, sentinel) {
-		t.Fatalf("errors differ: direct=%v shortcut=%v",
-			directErr, shortcutErr)
-	}
-
-	d, s := direct.snapshot(), shortcut.snapshot()
-	if d.begins != s.begins ||
-		d.commits != s.commits ||
-		d.rollbacks != s.rollbacks {
-		t.Errorf("driver calls differ: WithTxContext=%+v WithTx=%+v", d, s)
-	}
 }

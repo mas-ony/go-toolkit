@@ -17,7 +17,7 @@ go get github.com/mas-ony/go-toolkit
 
 ## Requirements
 
-- Go 1.27.4 or newer.
+- Go 1.27.5 or newer.
 - MySQL / MariaDB, or SQL Server / Azure SQL, for `database` and `crud`.
 - No cgo. The SQLite store behind `whatsapp` is pure Go, built from
   Wasm, so there is no gcc at build time.
@@ -30,6 +30,7 @@ go get github.com/mas-ony/go-toolkit
 | `crud`       | Repository and service bases over `database`       |
 | `database`   | sqlx setup, MySQL/T-SQL grammar, clause builders   |
 | `datetime`   | Time type that parses many formats, JSON and SQL   |
+| `digest`     | Answers and checks HTTP Digest logins (RFC 7616)   |
 | `document`   | One-pass index of a document directory             |
 | `email`      | Sends mail with attachments through an SMTP relay  |
 | `fileutil`   | Upload paths, safe names, type allowlist, writes   |
@@ -119,9 +120,11 @@ Sections, and the key prefix each is nested behind:
 | Fiber        | `fiber`                 | Server and router settings        |
 | Auth         | `fiber.auth`            | Session, JWT, or none             |
 | JWT          | `fiber.jwt`             | Secret and expiry                 |
-| Client       | `fiber.client`          | Outbound base URL, token, retries |
+| Client       | `fiber.client`          | Base URL, token or login, retries |
+| HCaptcha     | `fiber.hcaptcha`        | Secret key, site verify URL       |
 | Limiter      | `fiber.limiter`         | Rate limit max, window, strategy  |
 | Listen       | `fiber.listen`          | TLS, prefork, shutdown timeout    |
+| Otel         | `fiber.otel`            | Trust in a caller's trace         |
 | Recover      | `fiber.recover`         | Stack traces on panic             |
 | RequestID    | `fiber.requestid`       | Correlation header                |
 | Session      | `fiber.session`         | Cookie flags and timeouts         |
@@ -132,13 +135,14 @@ Every section implements `SectionConfig` — `Validate() error` and
 startup log line.
 
 Seven of the Fiber sections — Fiber, Limiter, Listen, Recover, RequestID,
-Session and Zerolog — embed the framework's or the middleware's own
-config type, so each drops straight into the call that takes it:
+Session and Zerolog — embed the framework's or the middleware's own config
+type, so each drops straight into the call that takes it:
 `fiber.New(*cfg.Fiber.Config)`, `limiter.New(*cfg.Limiter.Config)`. Auth,
-JWT and Client are plain structs. Two carry a method for a value only the
-application holds — build the access logger from
-`cfg.Zerolog.WithLogger(log)` and the recover middleware from
-`cfg.Recover.WithStackTraceHandler(h)`, with `h` from
+JWT, Client, HCaptcha and Otel are plain structs, and Otel's `Options` turns
+it into what its middleware takes: `fiberotel.New(cfg.Otel.Options()...)`.
+Two carry a method for a value only the application holds — build the
+access logger from `cfg.Zerolog.WithLogger(log)` and the recover
+middleware from `cfg.Recover.WithStackTraceHandler(h)`, with `h` from
 [`server`](#server). Skipping either is not an error: the middleware falls
 back to its own stderr writer, and the service logs in two formats.
 Fiber's `ErrorHandler`, which `server` supplies too, and Listen's
@@ -150,17 +154,25 @@ Four of them configure the middleware every request passes through —
 Zerolog, RequestID, Recover and Limiter — and assume one order, outermost
 first. Each section's documentation says which guarantee its position
 carries: every request logged, a panic's stack trace carrying the request
-id, a panic in the limiter recovered.
+id, a panic in the limiter recovered. A service that traces mounts Otel in
+front of them all: it answers a chain's error itself and returns nil, as
+Zerolog does, so it sits outside Zerolog for the access log to keep its
+error field. Otel only records once the service has set up a tracer
+provider; where spans go is code, not configuration. HCaptcha goes on the
+routes it guards instead, through `server.HCaptcha`.
 
 ```go
 field := cfg.Zerolog.RequestIDField()
 
+app.Use(fiberotel.New(cfg.Otel.Options()...))
 app.Use(fiberzerolog.New(cfg.Zerolog.WithLogger(log)))
 app.Use(requestid.New(*cfg.RequestID.Config))
 app.Use(fiberrecover.New(cfg.Recover.WithStackTraceHandler(
     server.StackTraceHandler(log, field))))
 app.Use(limiter.New(*cfg.Limiter.Config))
 app.Use(server.Deadline(30 * time.Second))
+
+app.Post("/register", server.HCaptcha(cfg.HCaptcha), register)
 ```
 
 ### Environment spelling
@@ -290,7 +302,7 @@ if notif.Enabled(config.ChannelTelegram) {
     }
 }
 
-var wa *whatsapp.Service // nil: NOT safe to call, so guard each send
+var wa *whatsapp.Service // nil: every send returns ErrNotConfigured
 if notif.Enabled(config.ChannelWhatsApp) {
     wa, err = whatsapp.New(log)
     if err != nil {
@@ -300,10 +312,8 @@ if notif.Enabled(config.ChannelWhatsApp) {
 ```
 
 Leaving a channel out of the list switches it off and keeps its section.
-The services differ when switched off: a nil email or telegram `*Service`
-answers every send with `ErrNotConfigured`, while a nil WhatsApp one
-panics, so WhatsApp sends sit behind
-`notif.Enabled(config.ChannelWhatsApp)`.
+A nil `*Service` of any of the three answers every send with
+`ErrNotConfigured`, so no call site needs a guard.
 
 `notify.Run` sends under a channel's `async`: on the request's goroutine
 or a detached one, on a context that keeps the request's values but not
@@ -313,7 +323,7 @@ logged rather than fatal.
 ```go
 notify.Run(ctx, log, "surat_masuk", cfg.WhatsApp.Async, time.Minute,
     func(ctx context.Context) {
-        if err := wa.SendTextContext(ctx, phone, msg); err != nil {
+        if err := wa.SendText(ctx, phone, msg); err != nil {
             log.Error().Err(err).Msg("whatsapp notification failed")
         }
     })
@@ -484,16 +494,15 @@ err := database.WithTxContext(ctx, db, nil, func(tx *sqlx.Tx) error {
 ```
 
 Pass the request's context; the options set the isolation level, nil
-for the server's default. `WithTx` is the deprecated form without a
-context. The context governs the whole transaction lifetime, not just
-the `BEGIN` round trip, so a context that ends rolls the transaction
-back and releases its row locks at once. Fiber's request context never
-ends, a client that hangs up included, so give it a deadline with
-[`server.Deadline`](#server).
+for the server's default. The context governs the whole transaction
+lifetime, not just the `BEGIN` round trip, so a context that ends rolls
+the transaction back and releases its row locks at once. Fiber's request
+context never ends, a client that hangs up included, so give it a
+deadline with [`server.Deadline`](#server).
 
-Neither nests. Calling one inside `fn` checks out a second connection,
-which then waits on the locks the first still holds until the lock
-timeout. Pass the `*sqlx.Tx` down instead, as above.
+Transactions do not nest. Calling `WithTxContext` inside `fn` checks out a
+second connection, which then waits on the locks the first still holds
+until the lock timeout. Pass the `*sqlx.Tx` down instead, as above.
 
 ### Refused rows
 
@@ -694,6 +703,21 @@ deadline, as it drops the request's cancellation.
 `LimitReached` goes on the copy of the limiter's config and answers a
 client over its quota with a 429 in the same envelope, where the
 limiter's own default is plain text; the `Retry-After` header is kept.
+`HCaptcha` goes on the routes a bot should not reach and lets a request
+through only when hCaptcha says a person solved the token in the
+`hcaptcha_token` field of its JSON body. A request without a token is
+answered 400 and a token hCaptcha turns down 403. The check ends after ten
+seconds, or with the request's deadline if that is sooner; one that gets no
+answer lets nobody through and is a logged 500. A self-hosted
+[Cap](https://trycap.dev) server takes hCaptcha's place when
+`fiber.hcaptcha.site_verify_url` is `https://<host>/<site key>/siteverify`;
+the page then sends the Cap widget's token in the same field.
+`DigestAuth` goes on the routes it guards and lets a request through only
+with a digest login its `digest.Verifier` accepts, answering any other
+with a 401, in the envelope, carrying a fresh challenge. The request that
+opens an exchange, with no `Authorization` at all, is not logged; a wrong
+login is, at warn, without the header's value, since a client with a
+wrong password keeps resending and the log is how anyone finds out.
 
 Every line either handler logs carries the request id under `field`, the
 key the access log uses, with the method and the path, so it can be
@@ -792,7 +816,47 @@ which for a password holding a `/` is the password up to that slash. The
 exception is a password that begins with `/`, `?` or `#`, or with digits
 and then one of them: `url.Parse` finds a host where userinfo was meant,
 so the URL passes and every error naming it quotes it whole. A credential
-belongs in `fiber.client.token` or a header.
+belongs in `fiber.client.token`, in the digest login below, or in a header.
+
+A server that answers 401 with a Digest challenge, as IP cameras and door
+terminals do, is logged in to with `fiber.client.username` and
+`fiber.client.password`: the request goes out again at once with the
+answer, which spends no retry, POST included, since the server refused the
+first before acting on it. A refused answer comes back as a 401 `*Error`
+and is not retried, because a device that locks an account after a few
+failures turns retries into an outage. A token and a digest login are
+refused together.
+
+`out` may be a `*[]byte`, which receives the body undecoded: a photo or a
+file rather than JSON.
+
+```go
+var photo []byte
+err = c.Do(ctx, fiber.MethodGet, c.URL("/LOCALS/pic/1.jpg", nil),
+    nil, "", &photo)
+```
+
+### digest
+
+HTTP Digest access authentication (RFC 7616) from both ends.
+`ParseChallenge` reads a `WWW-Authenticate` header and `Answer` logs in to
+it for one request, with MD5, SHA-256 or SHA-512-256, plain or `-sess`,
+and qop `auth`; `httpclient` uses it for the login above. `Verifier` is
+the server's half: it issues challenges for one account and checks the
+answers, and `server.DigestAuth` mounts it on a route.
+
+```go
+v, err := digest.NewVerifier("events", user, password)
+...
+app.Post("/events", server.DigestAuth(log, field, v), receive)
+```
+
+A Verifier offers MD5, the one algorithm every client sends. Its nonces
+carry their issue time and an HMAC under a key drawn at startup, so it
+keeps no table: a nonce lives five minutes, a restart invalidates every
+one, and an answer captured in that window can be replayed. Over TLS
+nobody captures one; a route whose effect must not repeat needs a replay
+check of its own.
 
 ## Spreadsheets
 
@@ -862,7 +926,7 @@ wb, err := xlsx.OpenBytes(data, xlsx.Layout{
 })
 if err != nil {
     // ErrNotWorkbook, ErrTooLarge and *TruncatedError are safe to
-    // show the sender; anything else wraps excelize's own error.
+    // show the sender; anything else can wrap excelize's own error.
     return err
 }
 // The grid stays readable after Close. Only links need the workbook
@@ -879,15 +943,15 @@ The workbook is checked before it is read: content that is no ZIP
 archive or lists no sheet is refused, and so is one whose ZIP directory
 alone says it would expand past `MaxUnzippedBytes`, a variable set to
 1 GiB, or past `MaxUnzippedRatio` times its own size, 30, which keeps a
-small upload from asking for minutes of work. After the rows are read
-they are held against the sheet's XML, because excelize takes the first
-fault in it for the end of the sheet and would hand back the rows above
-it as all there is. The sheet is kept as the text of its cells, and
-opening it never asks excelize for its model of every cell, which is
-what lets a large export be read at all; `Hyperlink` and `Link` do ask
-for that model, on first use. `HasMacros` reports a VBA project for a
-caller with a policy on them, and `Unescape` decodes the `_x000D_`
-escapes some writers leave in a cell.
+small upload from asking for minutes of work. A sheet with a fault among
+its rows is refused with how far it reads, where excelize would hand back
+the rows above the fault as all there is. The sheet is kept as the text
+of its filled cells, a repeated text once, so what it takes in memory
+follows from the size of the file. Opening it never asks excelize for its
+model of every cell, which is what lets a large export be read at all;
+`Hyperlink` and `Link` do ask for that model, on first use. `HasMacros`
+reports a VBA project for a caller with a policy on them, and `Unescape`
+decodes the `_x000D_` escapes some writers leave in a cell.
 
 ### importer
 
@@ -906,14 +970,19 @@ run := &importer.Run{
 if err := ds.Connect(ctx, transport, run); err != nil {
     return err
 }
-outcomes, err := importer.Execute(ctx, ds, path, run)
+report, err := os.OpenFile(*reportPath,
+    os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 if err != nil {
     return err
 }
-importer.PrintSummary(os.Stdout, path, ds, run, outcomes)
-if err := importer.WriteReport(*report, ds, outcomes); err != nil {
-    return err
+outcomes, err := importer.Execute(ctx, ds, path, run)
+if err != nil {
+    // No row was written, so the empty file can go.
+    return errors.Join(err, report.Close(), os.Remove(*reportPath))
 }
+importer.PrintSummary(os.Stdout, path, ds, run, outcomes)
+return errors.Join(importer.WriteReport(report, ds, outcomes),
+    report.Close())
 ```
 
 `Execute` opens, checks, parses and imports; the command drives the rest
@@ -963,6 +1032,11 @@ registered twice panics.
 
 Keep the report `WriteReport` produces. For a dataset whose re-run
 duplicates, its id column is the only record of what the run created.
+That is why the file is opened before `Execute`, where a path that cannot
+be written stops the run before it creates anything, and with `O_EXCL`,
+so a second run does not replace the report of the first. An error from
+`Execute` comes before the first row, so the file is still empty then and
+is removed for the next try.
 
 #### Uploads
 
@@ -1122,8 +1196,8 @@ if err != nil {
 }
 defer svc.Disconnect()
 
-err = svc.SendText("628123456789", "Report is ready")
-err = svc.SendDocument("628123456789", pdf,
+err = svc.SendText(ctx, "628123456789", "Report is ready")
+err = svc.SendDocument(ctx, "628123456789", pdf,
     "report.pdf", "application/pdf", "Monthly report")
 ```
 
@@ -1142,12 +1216,11 @@ pairing credential, so pair where the log is not shared.
 A number starts with its country code. `+`, spaces and hyphens are
 stripped, and anything else left over is `ErrInvalidPhone`; a number that
 is empty once stripped is a silent no-op, so an unfilled column needs no
-guard. `SendTextContext` and `SendDocumentContext` take a context, the
-only bound on a send, and worth passing for a document, whose upload is
-the slowest call here. Under `notification.whatsapp.async` no request is
-left to end a send, so give it a deadline of its own, derived from
-`c.Context()` before the goroutine starts rather than from the `fiber.Ctx`
-the framework recycles:
+guard. The context is the only bound on a send, and worth a deadline for a
+document, whose upload is the slowest call here. Under
+`notification.whatsapp.async` no request is left to end a send, so give it
+a deadline of its own, derived from `c.Context()` before the goroutine
+starts rather than from the `fiber.Ctx` the framework recycles:
 `context.WithTimeout(context.WithoutCancel(c.Context()), time.Minute)`.
 
 ### email

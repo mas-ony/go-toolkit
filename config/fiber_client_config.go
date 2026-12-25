@@ -8,6 +8,10 @@ package config
 //		FIBER_CLIENT_BASE_URL
 //	fiber.client.token
 //		FIBER_CLIENT_TOKEN
+//	fiber.client.username
+//		FIBER_CLIENT_USERNAME
+//	fiber.client.password
+//		FIBER_CLIENT_PASSWORD
 //	fiber.client.retries
 //		FIBER_CLIENT_RETRIES
 //	fiber.client.no_retry_methods
@@ -15,7 +19,7 @@ package config
 //	fiber.client.insecure
 //		FIBER_CLIENT_INSECURE
 //
-// Five keys, and that is the whole section — NewClientConfig below reads
+// Seven keys, and that is the whole section — NewClientConfig below reads
 // exactly these. The environment spelling holds only for a Viper built by
 // NewViper; see the package documentation.
 
@@ -52,9 +56,10 @@ type ClientConfig struct {
 	// Validate lets it through. httpclient.New refuses it, at the one point
 	// where something is definitely trying to build a client.
 	//
-	// It must not carry userinfo ("https://user:pass@host"). The credential
-	// is Token's job, and String logs this value on every start, so Validate
-	// refuses a password here rather than let it reach the log.
+	// It must not carry userinfo ("https://user:pass@host"). A credential
+	// goes in Token, or in Username and Password, and String logs this
+	// value on every start, so Validate refuses a password here rather
+	// than let it reach the log.
 	BaseURL string
 
 	// Token is the bearer credential, sent as "Authorization: Bearer
@@ -67,6 +72,19 @@ type ClientConfig struct {
 	// rejected here. The failure it leaves is a 401 from the far end, which
 	// names itself.
 	Token string
+
+	// Username and Password are a login for a server that challenges with
+	// HTTP Digest (RFC 7616) instead of taking a bearer token: an IP
+	// camera, a door terminal, a recorder. httpclient answers a Digest 401
+	// with them, once per call. The password itself never crosses the wire,
+	// only hashes of it salted with the server's nonce, so an http://
+	// base_url does not expose it the way it would expose a token.
+	//
+	// The password is supplied as FIBER_CLIENT_PASSWORD and left blank in
+	// config.yaml, as the token is. The two are required together, and
+	// neither goes with Token; Validate says why.
+	Username string
+	Password string
 
 	// Retries is how many ADDITIONAL attempts a retryable failure gets. Zero
 	// means one attempt and no retry, which is the value an absent key reads
@@ -157,7 +175,7 @@ const DefaultNoRetryMethod = fiber.MethodPost
 // flattens a mapping into LEAF keys, so "fiber.client.headers" would never
 // be a key of its own: every header name written under it would become one,
 // and no constructor can list those in advance the way this one lists its
-// five. The environment cannot express a mapping at all.
+// seven. The environment cannot express a mapping at all.
 // Authorization, the header this would mostly be used for, has its own key
 // above.
 //
@@ -171,9 +189,11 @@ const DefaultNoRetryMethod = fiber.MethodPost
 // own on the client it constructs.
 func NewClientConfig(v *viper.Viper) *ClientConfig {
 	return &ClientConfig{
-		BaseURL: v.GetString("fiber.client.base_url"),
-		Token:   v.GetString("fiber.client.token"),
-		Retries: v.GetInt("fiber.client.retries"),
+		BaseURL:  v.GetString("fiber.client.base_url"),
+		Token:    v.GetString("fiber.client.token"),
+		Username: v.GetString("fiber.client.username"),
+		Password: v.GetString("fiber.client.password"),
+		Retries:  v.GetInt("fiber.client.retries"),
 
 		// Read through splitList, so the environment accepts commas or
 		// spaces; see splitList in splitlist.go for why the comma spelling
@@ -191,13 +211,13 @@ func NewClientConfig(v *viper.Viper) *ClientConfig {
 //
 //   - Whether anything builds a client from this section. Validate sees a
 //     *ClientConfig and nothing else, so it cannot tell a configured client
-//     from five keys nobody reads.
+//     from seven keys nobody reads.
 //   - BaseURL's absence. Empty is the correct setting for a deployment that
 //     calls nothing, and the client constructor is where it should be refused
 //     by name for one that does. The type comment carries the argument.
 //   - Token. A service that authenticates by network position rather than by
 //     header needs none, so an absent one is a working configuration. See the
-//     field comment in NewClientConfig.
+//     field comment.
 //   - Insecure. A bool has no invalid value: both settings are meaningful and
 //     an absent key reads as false, which is the safe one. What true COSTS is
 //     real — every certificate accepted, expired or forged alike — but
@@ -235,10 +255,31 @@ func (c *ClientConfig) Validate() error {
 	if c.BaseURL != "" {
 		_, err := upstream.ParseBaseURL("fiber.client.base_url", c.BaseURL,
 			loggedCredential+" — put a bearer credential in "+
-				"fiber.client.token instead")
+				"fiber.client.token instead, or a digest login in "+
+				"fiber.client.username and fiber.client.password")
 		if err != nil {
 			errs = append(errs, err)
 		}
+	}
+
+	// A digest login is two halves, and one without the other is a
+	// variable that never reached the process rather than a choice: a
+	// username alone answers every challenge with an empty password and
+	// spends a login attempt on each call, which a device that locks an
+	// account after a few failures turns into an outage.
+	if (c.Username == "") != (c.Password == "") {
+		errs = append(errs, errors.New("fiber.client.username and "+
+			"fiber.client.password go together: set both for a digest "+
+			"login, or neither"))
+	}
+
+	// A server takes one kind of credential. A client holding two would
+	// send the bearer on every request and the digest answer on the retry,
+	// leaving which of them logged in to the server's order of checks.
+	if c.Token != "" && (c.Username != "" || c.Password != "") {
+		errs = append(errs, errors.New("fiber.client.token and a digest "+
+			"login (fiber.client.username, fiber.client.password) are two "+
+			"credentials for one server: keep the one it takes"))
 	}
 
 	// Negative is not "fewer retries". httpclient.New clamps it to 0, so it
@@ -291,6 +332,10 @@ func (c *ClientConfig) Validate() error {
 // that carries a credential, so a configuration that started has none to
 // mask; the mask is for a String called on one that did not start.
 //
+// Username is printed: it names the account, which is what an operator
+// checks first when a device refuses the login. Password is reported as
+// present or not, like Token below.
+//
 // Token is reported as PRESENT OR NOT rather than printed. This struct holds
 // a credential and the omission is deliberate, as in DatabaseConfig.String —
 // but a bearer token differs from a database password in that its absence is
@@ -320,13 +365,22 @@ func (c *ClientConfig) String() string {
 		methods = "none (every method is replayed)"
 	}
 
+	username := c.Username
+	if username == "" {
+		username = noneLabel
+	}
+
 	return fmt.Sprintf("BaseURL=%s "+
 		"Token=%s "+
+		"Username=%s "+
+		"Password=%s "+
 		"Retries=%d "+
 		"NoRetryMethods=%s "+
 		"Insecure=%t",
 		upstream.RedactUserinfo(c.BaseURL),
 		token,
+		username,
+		setOrNone(c.Password != ""),
 		c.Retries,
 		methods,
 		c.Insecure,

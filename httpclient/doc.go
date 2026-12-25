@@ -46,6 +46,25 @@
 // by errors and by the retry log, so a credential there would reach the
 // logs on the first failure; it belongs in the token or in a header.
 //
+// # Digest logins
+//
+// A server that answers 401 with a Digest challenge, as IP cameras and
+// door terminals do, is answered with the config's Username and Password:
+// package digest builds the Authorization header and the request goes out
+// again at once. That second request is the login rather than a retry, so
+// it spends no attempt and is made for a POST too: the server refused the
+// first before acting on it.
+//
+// Each call is answered afresh, so every request to such a server costs
+// two round trips. Reusing the server's nonce would save one, but a server
+// that has dropped it answers 401 anyway, and the nonce count would have
+// to be kept per nonce across goroutines.
+//
+// A refused answer comes back as an *Error with status 401 and is not
+// retried, because a device that locks an account after a few failed
+// logins turns retries into an outage. A 401 without a Digest challenge,
+// or to a client with no username, comes back the same way, unanswered.
+//
 // # What is retried
 //
 // Transport failures and the five statuses that mean "try again later":

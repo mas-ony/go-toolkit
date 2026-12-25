@@ -6,6 +6,7 @@ package logfield
 
 import (
 	"bytes"
+	"errors"
 	"testing"
 
 	"github.com/mas-ony/go-toolkit/internal/testutil"
@@ -60,17 +61,26 @@ func TestRequest(t *testing.T) {
 	}
 }
 
-// The value is written under panic and the trace under stack, exactly as
-// the caller took it.
+// The value is written under panic, as the text that says what went wrong
+// whether it is a string, an error or the runtime's own, and the trace
+// under stack, exactly as the caller took it.
 func TestPanic(t *testing.T) {
 	t.Parallel()
 	const trace = "goroutine 7 [running]:\nmain.recovering()"
-	got := written(t, func(e *zerolog.Event) *zerolog.Event {
-		return Panic(e, "boom", []byte(trace))
-	})
-	if got["panic"] != "boom" || got["stack"] != trace ||
-		got["handler"] != "row" || got["level"] != "error" {
-		t.Errorf("line = %v", got)
+	var none map[string]int
+	for want, value := range map[string]any{
+		"boom":              "boom",
+		"dial tcp: refused": errors.New("dial tcp: refused"),
+		"assignment to entry in nil map": testutil.CapturePanic(
+			func() { none["a"] = 1 }),
+	} {
+		got := written(t, func(e *zerolog.Event) *zerolog.Event {
+			return Panic(e, value, []byte(trace))
+		})
+		if got["panic"] != want || got["stack"] != trace ||
+			got["handler"] != "row" || got["level"] != "error" {
+			t.Errorf("line = %v, want panic %q", got, want)
+		}
 	}
 }
 

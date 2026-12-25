@@ -9,7 +9,7 @@
 //
 //	notify.Run(ctx, log, "surat_masuk_disp", cfg.WhatsApp.Async,
 //		time.Minute, func(ctx context.Context) {
-//			if err := wa.SendTextContext(ctx, phone, msg); err != nil {
+//			if err := wa.SendText(ctx, phone, msg); err != nil {
 //				log.Error().Err(err).Msg("whatsapp notification failed")
 //			}
 //		})

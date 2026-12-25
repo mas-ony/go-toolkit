@@ -1,6 +1,10 @@
 package logfield
 
-import "github.com/rs/zerolog"
+import (
+	"fmt"
+
+	"github.com/rs/zerolog"
+)
 
 // To, File and MessageID are the keys a line about a delivered
 // notification carries its recipient, the file it carried and the id the
@@ -31,10 +35,13 @@ func Request(e *zerolog.Event, method, path string) *zerolog.Event {
 // Panic adds a recovered panic to e, the value it was raised with and
 // stack, the trace of the goroutine that recovered it, and returns e.
 //
+// The value is written as its text. Most panics are raised with an error,
+// and as JSON, which is what Interface would write, an error is "{}".
+//
 // The caller takes the trace with debug.Stack, so it opens at the frame
 // that recovered rather than at this one.
 func Panic(e *zerolog.Event, recovered any, stack []byte) *zerolog.Event {
-	return e.Interface("panic", recovered).Bytes("stack", stack)
+	return e.Str("panic", fmt.Sprint(recovered)).Bytes("stack", stack)
 }
 
 // Entity adds entity, the name a service gives the rows of one table, to

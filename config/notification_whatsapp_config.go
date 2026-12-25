@@ -31,14 +31,14 @@ type WhatsAppConfig struct {
 	// once, on NotificationConfig.
 	//
 	// What is particular to WhatsApp is the bound. The whatsapp package
-	// adds no deadline of its own, so the Context forms of its sends are
-	// the only way to limit one from here, and a background send has no
-	// request to end it. Give it a deadline:
+	// adds no deadline of its own, so the context a send is given is the
+	// only way to limit it from here, and a background send has no request
+	// to end it. Give it a deadline:
 	//
 	//	ctx, cancel := context.WithTimeout(
 	//		context.WithoutCancel(reqCtx), time.Minute)
 	//	defer cancel()
-	//	err := svc.SendTextContext(ctx, phone, message)
+	//	err := svc.SendText(ctx, phone, message)
 	//
 	// Without one, a send that stalls holds its goroutine for as long as
 	// whatsmeow's own deadlines allow.

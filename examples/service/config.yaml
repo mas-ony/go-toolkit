@@ -19,7 +19,8 @@
 # A missing file is tolerated, so the environment alone can configure a
 # deployment; a file that does not parse is refused.
 #
-# database, notification, fiber.auth and fiber.client may be left out.
+# database, notification, fiber.auth, fiber.client, fiber.hcaptcha and
+# fiber.otel may be left out.
 # fiber.auth.mode switches between fiber.session and fiber.jwt, and
 # notification.channels switches the channel sections: a switched-on
 # section is validated even when absent, a switched-off one is skipped even
@@ -31,7 +32,7 @@
 #   DATABASE_USERNAME, DATABASE_PASSWORD
 #   NOTIFICATION_EMAIL_USERNAME, NOTIFICATION_EMAIL_PASSWORD
 #   NOTIFICATION_TELEGRAM_TOKEN
-#   FIBER_JWT_SECRET, FIBER_CLIENT_TOKEN
+#   FIBER_JWT_SECRET, FIBER_CLIENT_TOKEN, FIBER_HCAPTCHA_SECRET_KEY
 #
 # Durations always carry a unit (30s, 5m, 8h): a bare number is read as
 # nanoseconds.
@@ -821,6 +822,45 @@ fiber:
     # whether it is set.
     token: ""
 
+    # Digest login, for a far service that answers 401 with a Digest
+    # challenge (an IP camera, a door terminal) instead of taking a token.
+    # The client answers the challenge once per call, and the password
+    # never crosses the wire, only hashes of it. Both or neither, and not
+    # beside token. Supply the password as FIBER_CLIENT_PASSWORD; the
+    # startup log shows the username and only whether the password is set.
+    username: ""
+    password: ""
+
+  # ----------------------------------------------------------------------------
+  # hcaptcha — captcha check on the routes that mount it
+  # ----------------------------------------------------------------------------
+  # Settings for server.HCaptcha, which asks hCaptcha whether the token a
+  # request carries was solved by a person before the route's handler
+  # runs. It goes on the routes a bot should not reach, such as sign-up
+  # or a public form, rather than before every route. The section may be
+  # left out; once any key of it is supplied, from this file or the
+  # environment, all of it is validated.
+  #
+  # The token is read from the JSON body's hcaptcha_token field, and a
+  # request without one is answered 400. A token hCaptcha turns down is
+  # answered 403. A check that gets no answer within ten seconds lets
+  # nobody through and is answered 500.
+  hcaptcha:
+    # The site's secret key from the hCaptcha dashboard, or from Cap's when
+    # site_verify_url names a Cap server, sent with every check. Required.
+    # Leave it blank here and supply it as FIBER_HCAPTCHA_SECRET_KEY; the
+    # startup log shows only whether it is set. A wrong one answers every
+    # request 403.
+    secret_key: ""
+
+    # Where checks are sent. Empty means
+    # https://api.hcaptcha.com/siteverify; set it for a proxy in front of
+    # hCaptcha, or for a self-hosted Cap server (https://trycap.dev), as
+    # https://<host>/<site key>/siteverify. A wrong site key or path there
+    # answers every request 403. The secret travels in every check, so
+    # http:// is accepted only for localhost, 127.0.0.1 or ::1.
+    site_verify_url: ""
+
   # ----------------------------------------------------------------------------
   # limiter — per-client rate limit, applied before every route
   # ----------------------------------------------------------------------------
@@ -1008,6 +1048,24 @@ fiber:
     # and so is refused too. Negative values are refused. Ignored on
     # Windows, where workers are killed outright.
     prefork_shutdown_grace_period: 15s
+
+  # ----------------------------------------------------------------------------
+  # otel — OpenTelemetry span and metrics for every request
+  # ----------------------------------------------------------------------------
+  # Settings for the OpenTelemetry middleware, which records a span and the
+  # HTTP server metrics of every request. It reports to the tracer and meter
+  # providers the service sets up in code, and records nothing until it
+  # does. Mount it in front of the rest of the stack, before zerolog: it
+  # answers a handler's error itself, so inside zerolog it would leave the
+  # access log without its error field. The section may be left out, which
+  # keeps the middleware's own defaults.
+  otel:
+    # true starts a new trace for every request, linked to the caller's, so
+    # a client cannot choose the trace a request joins or whether it is
+    # sampled. Keep it true for a service reached from outside your own
+    # systems; false continues the trace a caller sends, which suits only a
+    # service whose every caller is one of your own.
+    public_endpoint: true
 
   # ----------------------------------------------------------------------------
   # recover — panic recovery in handlers
