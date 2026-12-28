@@ -10,8 +10,6 @@
 //	if err != nil {
 //		return err
 //	}
-//	defer w.Close()
-//
 //	if err := w.VerifyHeaders(cols); err != nil {
 //		return err
 //	}
@@ -22,8 +20,8 @@
 //
 // Four files, four jobs. workbook.go resolves the layout and hands back
 // a grid. archive.go reads the ZIP package underneath: what it would
-// expand to, whether it carries macros, and what a sheet holds and
-// merges. value.go turns a cell's text into a typed Go value. link.go
+// expand to, whether it carries macros, and what a sheet holds, merges
+// and links. value.go turns a cell's text into a typed Go value. link.go
 // turns a hyperlink into a local path to try.
 //
 // # Columns are addressed by letter, and that is the whole risk
@@ -62,12 +60,13 @@
 // # A workbook is checked before it is read
 //
 // Open and OpenBytes read the ZIP directory first, and refuse two kinds
-// of content before excelize is handed any of it. Content that is no
-// ZIP archive, or whose workbook lists no sheet, is ErrNotWorkbook: a
-// legacy .xls, an encrypted workbook, an HTML or CSV export renamed, a
-// .docx. A workbook that would expand past MaxUnzippedBytes, or past
-// MaxUnzippedRatio times its own size, is ErrTooLarge, which is what
-// keeps a few megabytes of DEFLATE from asking excelize for gigabytes.
+// of content before any sheet is read. Content that is no ZIP archive, or
+// whose workbook lists no sheet, is ErrNotWorkbook: a legacy .xls, an
+// encrypted workbook, an HTML or CSV export renamed, a .docx. A workbook
+// that would expand past MaxUnzippedBytes, or past MaxUnzippedRatio times
+// its own size, is ErrTooLarge, which is what keeps a few megabytes of
+// DEFLATE from asking for gigabytes. So is one whose cells show far more
+// text than it holds, since any number of them can share one long text.
 //
 // A sheet with a fault among its rows, a character XML does not allow or
 // an end that is missing, is refused with a *TruncatedError naming how
@@ -76,13 +75,10 @@
 // HasMacros says whether the workbook carries a VBA project. Nothing here
 // runs one; the answer is for a caller with a policy on what it accepts.
 //
-// ErrNotWorkbook, ErrTooLarge and a *TruncatedError say nothing but what
-// the workbook itself holds, and are safe to show whoever sent it. From
-// OpenBytes they arrive as they are. Open puts the path it was given in
-// front of every message, so what is safe to show there is the error
-// errors.Is or errors.As finds inside, and not the text around it. Any
-// other error can wrap excelize's own, which can name a temporary file on
-// the host.
+// What OpenBytes fails with says nothing but what the workbook itself
+// holds, and is safe to show whoever sent it. Open puts the path it was
+// given in front of every message, so what is safe to show there is the
+// error errors.Is or errors.As finds inside, and not the text around it.
 //
 // # Cells are read as stored, and formulas as their last result
 //
@@ -171,21 +167,14 @@
 // nothing; an export of a hundred thousand rows by forty-five columns,
 // 20 MB as uploaded, is held in about 120 MB.
 //
-// Excelize's own model of a sheet, a struct for every cell, is many times
-// larger — about three gigabytes for that same export — and Open never
-// asks for it. Hyperlink and Link do, on first use, since a hyperlink
-// lives in that model and nowhere in the cells' text.
+// No workbook is handed to excelize. Its own model of a sheet, a struct
+// for every cell, is about three gigabytes for that same export, and a
+// crafted file of a few kilobytes can keep it busy for minutes before it
+// has read a cell. The links are read with the cells here, so nothing
+// stays open and there is nothing to close.
 //
-// Because the grid is never written after Open returns, the methods that
-// only read it — Cell, Caption, RowCount, DataRows, RowIsBlank,
-// VerifyHeaders and the layout accessors — are safe to call concurrently,
-// and go on answering after Close, which releases only what excelize
-// holds: its temporary file, and the parts of the workbook it unpacked
-// into memory, which until then are held beside the grid. Hyperlink and
-// Link are different: they call back into the underlying excelize file,
-// so their safety is that library's to guarantee rather than this one's,
-// and they are not for a closed File, where Hyperlink answers "" and Link
-// ErrClosed. Close must not run concurrently with anything.
+// The grid is never written after Open returns, so every method of a File
+// is safe to call concurrently.
 //
 // # What the tests hold in place
 //
@@ -196,8 +185,9 @@
 // link.go on the text a cell holds. It also takes those workbooks apart:
 // an archive declaring sizes it does not hold for the cap, a sheet given
 // a character XML does not allow for the truncation, and files of a few
-// kilobytes written to take hundreds of megabytes for the memory. What a
-// cell yields is held against the rows excelize itself reads.
+// kilobytes written to take minutes or hundreds of megabytes for the cost.
+// What a cell yields, and what it links to, is held against what excelize
+// itself reads.
 //
 // workbook_integration_test.go covers what that suite does not reach. Each
 // case produces a WRONG ANSWER rather than an error, which is why each is

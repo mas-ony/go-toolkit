@@ -174,10 +174,10 @@
 // limiter is recovered, and a rejection is logged, because the limiter sits
 // inside both.
 //
-// A service that traces mounts the otel middleware in front of all four,
-// as fiberotel.New(config.NewOtelConfig(v).Options()...). Like zerolog,
-// it answers an error from the chain itself, running the error handler
-// and returning nil, so whichever of the two sits outside sees no error.
+// A service that traces mounts the otel middleware in front of all four;
+// OtelConfig shows the call. Like zerolog, it answers an error from the
+// chain itself, running the error handler and returning nil, so whichever
+// of the two sits outside sees no error.
 // Outside, otel still reads the status the handler set; inside, it would
 // leave zerolog's lines without their error field. hcaptcha is not part
 // of the stack: it goes on the routes it guards, after it.

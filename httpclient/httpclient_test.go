@@ -119,82 +119,6 @@ func TestNewErrorNamesNoSetting(t *testing.T) {
 	}
 }
 
-// A derived client builds against its own base, with the suffix New was
-// given taken off it, and leaves the client it came from as it was. A
-// base New would refuse is refused here too.
-func TestWithBaseURLRebases(t *testing.T) {
-	c, err := New(
-		&config.ClientConfig{BaseURL: "https://a.example.go.id"},
-		Options{TrimPathSuffix: "/api/v1"})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	d, err := c.WithBaseURL(" https://b.example.go.id/api/v1/ ")
-	if err != nil {
-		t.Fatalf("WithBaseURL: %v", err)
-	}
-
-	for _, tc := range []struct {
-		name string
-		c    *Client
-		want string
-	}{
-		{"derived", d, "https://b.example.go.id/api/v1/thing"},
-		{"original", c, "https://a.example.go.id/api/v1/thing"},
-	} {
-		if got := tc.c.URL("/api/v1/thing", nil); got != tc.want {
-			t.Errorf("%s client builds %q, want %q",
-				tc.name, got, tc.want)
-		}
-	}
-
-	for _, bad := range []string{"", "  ", "b.example.go.id",
-		"ftp://b/x", "https://"} {
-		if _, err := c.WithBaseURL(bad); err == nil {
-			t.Errorf("WithBaseURL(%q) should have failed", bad)
-		}
-	}
-}
-
-// A derived client shares the transport, so the token and the headers
-// reach the new host with it. That is what WithBaseURL warns about, and
-// what a caller deriving one client per region relies on.
-func TestWithBaseURLSendsTheSameHeaders(t *testing.T) {
-	var auth, extra string
-	srv := httptest.NewServer(http.HandlerFunc(func(
-		w http.ResponseWriter, r *http.Request,
-	) {
-		auth = r.Header.Get("Authorization")
-		extra = r.Header.Get("X-Api-Key")
-		writeEnvelope(w, http.StatusOK, "ok", nil)
-	}))
-	t.Cleanup(srv.Close)
-
-	c, err := New(&config.ClientConfig{
-		BaseURL: "https://unused.example.go.id",
-		Token:   "test-token",
-	}, Options{Headers: map[string]string{"X-Api-Key": "abc123"}})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	d, err := c.WithBaseURL(srv.URL)
-	if err != nil {
-		t.Fatalf("WithBaseURL: %v", err)
-	}
-
-	err = d.Do(context.Background(), http.MethodGet,
-		d.URL("/thing", nil), nil, "", nil)
-	if err != nil {
-		t.Fatalf("Do: %v", err)
-	}
-	if auth != "Bearer test-token" {
-		t.Errorf("Authorization = %q", auth)
-	}
-	if extra != "abc123" {
-		t.Errorf("X-Api-Key = %q", extra)
-	}
-}
-
 // A transient status is worth another attempt; a deterministic one is
 // not, and repeating it only delays the same answer.
 func TestRetriesTransientStatusesOnly(t *testing.T) {
@@ -527,18 +451,13 @@ func TestMessageFromFallsBackToTheBody(t *testing.T) {
 	}
 }
 
-// A base carrying userinfo is refused by New and by WithBaseURL alike,
-// since every URL built on it would quote the credential in errors and
-// logs. No message quotes the password either, including the ones for a
-// password url.Parse cannot read: its own error copies the whole input,
-// and a "/", "?" or "#" inside the password ends the authority early, so
-// the port url.Parse then fails on, and quotes, is the password itself.
+// A base carrying userinfo is refused, since every URL built on it would
+// quote the credential in errors and logs. No message quotes the password
+// either, including the ones for a password url.Parse cannot read: its own
+// error copies the whole input, and a "/", "?" or "#" inside the password
+// ends the authority early, so the port url.Parse then fails on, and
+// quotes, is the password itself.
 func TestBaseURLRefusesUserinfoWithoutQuotingIt(t *testing.T) {
-	c, err := New(&config.ClientConfig{BaseURL: "https://a.example.go.id"},
-		Options{})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
 	for _, raw := range []string{
 		"https://svc:hunter2@api.example.go.id",
 		"https://svc:hunter2 x@api.example.go.id",
@@ -546,18 +465,13 @@ func TestBaseURLRefusesUserinfoWithoutQuotingIt(t *testing.T) {
 		"https://svc:hunter2?x@api.example",
 		"https://svc:hunter2#x@api.example",
 	} {
-		_, errNew := New(&config.ClientConfig{BaseURL: raw}, Options{})
-		_, errWith := c.WithBaseURL(raw)
-		for name, err := range map[string]error{
-			"New": errNew, "WithBaseURL": errWith,
-		} {
-			if err == nil {
-				t.Errorf("%s(%q) accepted a credential", name, raw)
-				continue
-			}
-			if strings.Contains(err.Error(), "hunter2") {
-				t.Errorf("%s quotes the password: %v", name, err)
-			}
+		_, err := New(&config.ClientConfig{BaseURL: raw}, Options{})
+		if err == nil {
+			t.Errorf("New(%q) accepted a credential", raw)
+			continue
+		}
+		if strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("New quotes the password: %v", err)
 		}
 	}
 }

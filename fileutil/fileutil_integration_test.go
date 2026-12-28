@@ -103,7 +103,7 @@ func TestIntegrationCaseIsTheFilesystemsDecision(t *testing.T) {
 			t.Errorf("%d files, want 2 on a case-sensitive filesystem",
 				len(entries))
 		}
-		got, err := Read(dir, testID, "scan.pdf")
+		got, err := os.ReadFile(Path(dir, testID, "scan.pdf"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -121,7 +121,7 @@ func TestIntegrationCaseIsTheFilesystemsDecision(t *testing.T) {
 		t.Errorf("%d files, want 1 on a case-folding filesystem",
 			len(entries))
 	}
-	got, err := Read(dir, testID, "scan.pdf")
+	got, err := os.ReadFile(Path(dir, testID, "scan.pdf"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +156,7 @@ func TestIntegrationWriteIsAtomicForAConcurrentReader(t *testing.T) {
 				return
 			default:
 			}
-			got, err := Read(dir, testID, "doc.pdf")
+			got, err := os.ReadFile(Path(dir, testID, "doc.pdf"))
 			if err != nil {
 				// The name never disappears: the rename replaces it in
 				// one step, so a miss here is itself a failure.
@@ -298,9 +298,9 @@ func TestIntegrationMegabyteRoundTrip(t *testing.T) {
 		t.Fatalf("stored %d bytes, want %d", info.Size(), len(data))
 	}
 
-	got, err := Read(dir, testID, name)
+	got, err := os.ReadFile(Path(dir, testID, name))
 	if err != nil {
-		t.Fatalf("Read: %v", err)
+		t.Fatalf("reading it back: %v", err)
 	}
 	if !bytes.Equal(got, data) {
 		t.Error("the bytes read back differ from the bytes written")

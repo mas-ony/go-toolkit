@@ -186,17 +186,12 @@ func readCell[T any](
 //   - ErrMacros for a workbook that carries a VBA project.
 //   - What xlsx.OpenBytes fails with for content it will not read:
 //     xlsx.ErrNotWorkbook, xlsx.ErrTooLarge or an *xlsx.TruncatedError,
-//     each safe to show whoever sent the workbook, or an error wrapping
-//     excelize's own, which can name a temporary file on the host.
+//     or an error naming the sheet and what is wrong in it.
 //   - An *xlsx.LayoutError when the header row is not the layout's,
 //     naming every column that carries another caption.
 //
-// The workbook is closed as soon as it is read, which lets go of
-// excelize's copy of it, and of the temporary file excelize unpacks a
-// sheet of more than 16 MiB of XML into, before the first row is stored.
-// The text of the cells stays readable, and that is all a row is read
-// from. A failure to remove that temporary file costs the import
-// nothing, and does not fail OpenUpload.
+// Each says nothing but what the workbook holds, and is safe to show
+// whoever sent it.
 //
 // Captions are compared by xlsx.Column.Matches, which ignores letter case
 // and spacing. The check is what makes reading by caption safe: a column
@@ -209,7 +204,6 @@ func OpenUpload(workbook []byte, l UploadLayout) (*Sheet, error) {
 	if err != nil {
 		return nil, err
 	}
-	_ = book.Close()
 	if book.HasMacros() {
 		return nil, ErrMacros
 	}

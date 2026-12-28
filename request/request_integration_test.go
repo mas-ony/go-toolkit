@@ -208,7 +208,7 @@ func TestIntegrationSortColumnsSurviveBufferReuse(t *testing.T) {
 	})
 }
 
-// Date reads the path and DatePtr the query string, and each clones what
+// Date reads the path and DateBound the query string, and each clones what
 // it returns, so a date held past its request keeps the value that
 // request sent.
 func TestIntegrationDatesSurviveBufferReuse(t *testing.T) {
@@ -221,11 +221,11 @@ func TestIntegrationDatesSurviveBufferReuse(t *testing.T) {
 			return err
 		}
 		path.add(tgl)
-		if p := DatePtr(c, "from"); p != nil {
-			query.add(*p)
-		} else {
-			query.add("<nil>")
+		from, err := DateBound(c, "from")
+		if err != nil {
+			return err
 		}
+		query.add(*from)
 		return c.SendString("ok")
 	})
 
@@ -241,7 +241,7 @@ func TestIntegrationDatesSurviveBufferReuse(t *testing.T) {
 	}
 
 	path.check(t, "Date", day)
-	query.check(t, "DatePtr", func(i int) string {
+	query.check(t, "DateBound", func(i int) string {
 		return day(requests - i)
 	})
 }

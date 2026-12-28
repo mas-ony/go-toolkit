@@ -66,6 +66,10 @@
 // issued before it is refused as foreign and the client is challenged
 // again, which a client that answers challenges takes in its stride.
 //
+// Two copies of a service draw a key each, so either one refuses the
+// nonces of the other. Behind a load balancer a client therefore has to
+// reach the same copy every time, or its logins fail at random.
+//
 // The uri an answer names has to be the request's own target, in origin
 // form or as an absolute URL whose path and query are that target.
 // Without the check, an answer captured for one path would be accepted on

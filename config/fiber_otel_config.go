@@ -14,21 +14,23 @@ package config
 import (
 	"fmt"
 
-	fiberotel "github.com/gofiber/contrib/v3/otel"
 	"github.com/mas-ony/go-toolkit/internal/upstream"
 	"github.com/spf13/viper"
 )
 
 // OtelConfig holds the settings of the OpenTelemetry middleware, which
 // records a server span and the HTTP server metrics of every request and
-// continues the trace its caller propagated. The middleware takes options
-// rather than a Config, so Options turns this section into them:
-// fiberotel.New(cfg.Otel.Options()...).
+// continues the trace its caller propagated. The service hands its one
+// setting to the middleware itself, so that a service without tracing does
+// not build OpenTelemetry in:
+//
+//	fiberotel.New(fiberotel.WithPublicEndpointFn(
+//		func(fiber.Ctx) bool { return cfg.Otel.PublicEndpoint }))
 //
 // Where spans and metrics go is code, not configuration. The middleware
 // reports to the global tracer provider, meter provider and propagator,
-// which the service sets up at startup, or to ones it passes as options
-// of its own after these. Until it does, nothing is recorded, and until a
+// which the service sets up at startup, or to ones it passes as further
+// options. Until it does, nothing is recorded, and until a
 // propagator is set, the service never joins its callers' traces.
 //
 // It belongs in front of the stack the package documentation lays out,
@@ -61,16 +63,6 @@ func NewOtelConfig(v *viper.Viper) *OtelConfig {
 	return &OtelConfig{
 		PublicEndpoint: v.GetBool("fiber.otel.public_endpoint"),
 	}
-}
-
-// Options returns the middleware options this section sets, for
-// fiberotel.New; a service appends its own, such as its providers, after
-// them. A nil receiver sets none.
-func (c *OtelConfig) Options() []fiberotel.Option {
-	if c == nil || !c.PublicEndpoint {
-		return nil
-	}
-	return []fiberotel.Option{fiberotel.WithPublicEndpoint()}
 }
 
 // Validate reports a section that was never built. Its one key is a bool,

@@ -169,10 +169,11 @@ func (b Base) Deny(c fiber.Ctx, status int, msg, why string) error {
 }
 
 // Bind decodes the JSON body of the request into req, and answers 400
-// "invalid request body" when it does not decode.
+// "invalid request body" when it does not decode. The log line leaves out
+// the error, which quotes the body, a password in it included.
 func (b Base) Bind(c fiber.Ctx, req any) error {
 	if err := c.Bind().JSON(req); err != nil {
-		logAt(b.Log.Warn().Err(err), c, "failed to bind request body")
+		logAt(b.Log.Warn(), c, "failed to bind request body")
 		return BadRequest("invalid request body")
 	}
 	return nil

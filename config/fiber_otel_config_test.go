@@ -2,37 +2,33 @@ package config
 
 // Tests for fiber_otel_config.go.
 //
-// What the section promises: public_endpoint becomes the middleware's
-// WithPublicEndpoint and an absent or false one adds no option, and the
-// log line says which way it is set.
+// What the section promises: public_endpoint is false until it is set, and
+// the log line says which way it is.
 
 import (
 	"fmt"
 	"testing"
 )
 
-// Options holds one option exactly when public_endpoint is true, and
-// String reports the setting; a nil section sets nothing.
-func TestOtelOptions(t *testing.T) {
+// The section reads public_endpoint, and String reports what it read.
+func TestOtelPublicEndpoint(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		keys map[string]any
-		want int
+		want bool
 	}{
-		{nil, 0},
-		{map[string]any{"fiber.otel.public_endpoint": false}, 0},
-		{map[string]any{"fiber.otel.public_endpoint": true}, 1},
+		{nil, false},
+		{map[string]any{"fiber.otel.public_endpoint": false}, false},
+		{map[string]any{"fiber.otel.public_endpoint": true}, true},
 	} {
 		cfg := NewOtelConfig(withKeys(c.keys, nil))
-		if got := len(cfg.Options()); got != c.want {
-			t.Errorf("%v: %d options, want %d", c.keys, got, c.want)
+		if cfg.PublicEndpoint != c.want {
+			t.Errorf("%v: PublicEndpoint = %t, want %t",
+				c.keys, cfg.PublicEndpoint, c.want)
 		}
-		want := fmt.Sprintf("PublicEndpoint=%t", c.want == 1)
+		want := fmt.Sprintf("PublicEndpoint=%t", c.want)
 		if got := cfg.String(); got != want {
 			t.Errorf("%v: String = %q, want %q", c.keys, got, want)
 		}
-	}
-	if got := (*OtelConfig)(nil).Options(); got != nil {
-		t.Errorf("a nil section sets %d options", len(got))
 	}
 }

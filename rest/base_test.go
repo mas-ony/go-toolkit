@@ -22,6 +22,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bytedance/sonic"
 	"github.com/gofiber/fiber/v3"
 	"github.com/mas-ony/go-toolkit/crud"
 	"github.com/mas-ony/go-toolkit/database"
@@ -417,6 +418,30 @@ func TestBindAndRequired(t *testing.T) {
 		400, "invalid request body")
 	expect(t, send(t, app, "4", "POST", "/r", `{"owner":4}`),
 		400, "name is required")
+}
+
+// A body that does not decode is logged without its text, which can hold a
+// password. The error quotes it when sonic decodes, as it does in an app
+// built from config.FiberConfig.
+func TestBindLogsNothingOfTheBody(t *testing.T) {
+	var buf bytes.Buffer
+	b := NewBase(zerolog.New(&buf), "login", "user")
+	app := fiber.New(fiber.Config{JSONDecoder: sonic.Unmarshal})
+	app.Post("/login", func(c fiber.Ctx) error {
+		var req struct {
+			PIN int `json:"pin"`
+		}
+		return b.Bind(c, &req)
+	})
+	req := httptest.NewRequest("POST", "/login",
+		strings.NewReader(`{"password":"hunter2","pin":"x"}`))
+	if status, _ := fibertest.Send(t, app, req); status != 400 {
+		t.Errorf("answered %d, want 400", status)
+	}
+	if got := buf.String(); strings.Contains(got, "hunter2") ||
+		!strings.Contains(got, "failed to bind request body") {
+		t.Errorf("the log line: %s", got)
+	}
 }
 
 // Fetch answers a read by a key that is not an int as GetByID answers

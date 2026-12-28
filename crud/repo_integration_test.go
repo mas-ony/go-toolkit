@@ -18,12 +18,13 @@ package crud
 //
 // What these tests are FOR is what repo_test.go can only assume: that
 // each engine accepts the statements BaseRepo writes, with a table and
-// columns that have to be quoted, that pages of equal rows hold each row
-// once, that a stamp left NULL takes the server's clock, a patch's
-// included, and that a write reports the rows it matched. MySQL reports
-// the rows it changed unless the connection sets ClientFoundRows, so
-// every connection here sets it, as database.New does, except the one
-// that shows what it is for.
+// columns that have to be quoted, that it returns a selected column under
+// the name resultName reads, that pages of equal rows hold each row once,
+// that a stamp left NULL takes the server's clock, a patch's included,
+// and that a write reports the rows it matched. MySQL reports the rows it
+// changed unless the connection sets ClientFoundRows, so every connection
+// here sets it, as database.New does, except the one that shows what it
+// is for.
 //
 // The tests create and drop their own tables. Point the DSNs at a scratch
 // database, never at one that holds data.
@@ -551,6 +552,36 @@ func TestIntegrationStamps(t *testing.T) {
 		}
 		if got := logged(clock); strings.HasPrefix(got, "2002-03-04") {
 			t.Errorf("Patch kept the stamp %q", got)
+		}
+	})
+}
+
+// Each engine returns a selected column under the name resultName reads
+// in its expression, which is the one NewBaseRepo looks for a field by.
+func TestIntegrationResultName(t *testing.T) {
+	dbtest.Each(t, func(t *testing.T, e dbtest.Engine, dsn string) {
+		db := open(t, e, dsn, true)
+		user := database.QuoteIdent("user")
+		exprs := []string{
+			"x.id", "x." + user, "x.id AS code", "x.id code",
+			"x.id AS " + user, "CAST(x.id AS DECIMAL(9, 2)) AS size",
+			database.ExistsFlag("SELECT 1 AS a", "tagged"),
+		}
+		rows, err := db.Query("SELECT " + strings.Join(exprs, ", ") +
+			" FROM (SELECT 1 AS id, 2 AS " + user + ") x")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+
+		got, err := rows.Columns()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, expr := range exprs {
+			if want := resultName(expr); got[i] != want {
+				t.Errorf("%s comes back as %q, want %q", expr, got[i], want)
+			}
 		}
 	})
 }

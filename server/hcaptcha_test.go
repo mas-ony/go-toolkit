@@ -5,7 +5,8 @@ package server
 //
 // What HCaptcha promises: only a token hCaptcha accepts reaches the route,
 // every refusal is answered in the envelope, and a check that gets no
-// answer ends by itself and lets nobody through.
+// answer, or is refused for the service's own settings, lets nobody through
+// and is logged.
 
 import (
 	"bytes"
@@ -47,6 +48,8 @@ func TestHCaptcha(t *testing.T) {
 		"person":  {200, `{"success":true}`},
 		"robot":   {200, `{"success":false,"error-codes":["bad-request"]}`},
 		"garbled": {200, `<html>`},
+		"wrong secret": {200, `{"success":false,` +
+			`"error-codes":["invalid-input-secret"]}`},
 
 		// Cap's own answers.
 		"malformed": {400,
@@ -54,6 +57,9 @@ func TestHCaptcha(t *testing.T) {
 		"expired": {403, `{"success":false,"error":"Token expired"}`},
 		"used":    {404, `{"success":false,"error":"Token not found"}`},
 		"fault":   {500, `{"success":false,"error":"Internal error"}`},
+		"wrong site key": {404,
+			`{"success":false,"error":"Invalid site key or secret"}`},
+		"wrong path": {404, `{"success":false,"error":"NOT_FOUND"}`},
 
 		// A proxy in front of it, and a success its status contradicts.
 		"blocked":   {403, `<html>403 Forbidden</html>`},
@@ -96,6 +102,9 @@ func TestHCaptcha(t *testing.T) {
 		{`{"hcaptcha_token":"fault"}`, 500, failed},
 		{`{"hcaptcha_token":"blocked"}`, 500, failed},
 		{`{"hcaptcha_token":"two minds"}`, 500, failed},
+		{`{"hcaptcha_token":"wrong secret"}`, 500, failed},
+		{`{"hcaptcha_token":"wrong site key"}`, 500, failed},
+		{`{"hcaptcha_token":"wrong path"}`, 500, failed},
 		{`{"hcaptcha_token":"refused by status"}`, 500, failed},
 	} {
 		log.Reset()

@@ -11,11 +11,9 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 	"unsafe"
 
 	"github.com/mas-ony/go-toolkit/internal/testutil/xlsxtest"
@@ -44,31 +42,27 @@ func writeFixture(t *testing.T) string {
 	return xlsxtest.WriteWorkbook(t, "fixture.xlsx", fillFixture)
 }
 
-// openWorkbook opens path with layout and closes it when the test ends.
+// openWorkbook opens path with layout, and fails the test if it cannot.
 func openWorkbook(t *testing.T, path string, layout Layout) *File {
 	t.Helper()
 	w, err := Open(path, layout)
 	if err != nil {
 		t.Fatalf("Open %s: %v", path, err)
 	}
-	t.Cleanup(func() { _ = w.Close() })
 	return w
 }
 
-// openBytes opens book, a workbook in memory, with layout and closes it
-// when the test ends.
+// openBytes is openWorkbook for book, a workbook in memory.
 func openBytes(t *testing.T, book []byte, layout Layout) *File {
 	t.Helper()
 	w, err := OpenBytes(book, layout)
 	if err != nil {
 		t.Fatalf("OpenBytes: %v", err)
 	}
-	t.Cleanup(func() { _ = w.Close() })
 	return w
 }
 
-// openFixture writes the fixture and opens it under layout, closing it when
-// the test ends.
+// openFixture writes the fixture and opens it under layout.
 func openFixture(t *testing.T, layout Layout) *File {
 	t.Helper()
 	return openWorkbook(t, writeFixture(t), layout)
@@ -230,6 +224,18 @@ func TestVerifyHeadersReportsEveryMismatch(t *testing.T) {
 	}
 }
 
+// A caption no header holds is quoted by its first hundred characters, once
+// for each column that finds it.
+func TestVerifyHeadersQuotesTheStartOfALongCaption(t *testing.T) {
+	long := strings.Repeat("a", 1000)
+	wb := openBytes(t, withRows(t, long, ""), Layout{HeaderRow: 1})
+	want := `found "` + long[:100] + `"`
+	err := wb.VerifyHeaders(ColumnsFromA("Kode"))
+	if err == nil || !strings.HasSuffix(err.Error(), want) {
+		t.Errorf("answered %v, want it to end in %s", err, want)
+	}
+}
+
 // A sheet with a single header row says so, and then a caption on the row
 // above is not its to claim.
 func TestGroupRowCanBeDisabled(t *testing.T) {
@@ -300,25 +306,34 @@ func TestCaptionResolvesThroughAMergeDownTheHeader(t *testing.T) {
 	}
 }
 
-// A merged range is the same block from whichever corner it is written,
-// and a reference that names no range is passed over.
-func TestMergedRangesReadsARangeFromEitherCorner(t *testing.T) {
-	rows := [][]gridCell{{{2, "Lokasi"}}}
-	got := mergedRanges([]string{"D1:B1", "B2", "1B:2C"}, rows)
-	if len(got) != 1 {
-		t.Fatalf("%d blocks were read, want the one range", len(got))
-	}
-	for col, inside := range map[int]bool{
-		1: false, 2: true, 3: true, 4: true, 5: false,
+// A reference is the same block from whichever corner it is written, one
+// cell is a block of its own, and what names no cell is not read.
+func TestParseRangeReadsABlockFromEitherCorner(t *testing.T) {
+	block := cellRange{minCol: 2, minRow: 3, maxCol: 4, maxRow: 5}
+	for ref, want := range map[string]cellRange{
+		"B3:D5": block, "D5:B3": block, "B5:D3": block, "D3:B5": block,
+		"C4": {minCol: 3, minRow: 4, maxCol: 3, maxRow: 4},
 	} {
-		if got[0].contains(1, col) != inside {
-			t.Errorf("column %d of row 1 inside the block: %t, want %t",
-				col, !inside, inside)
+		if got, ok := parseRange(ref); !ok || got != want {
+			t.Errorf("parseRange(%q) = %+v, %t, want %+v", ref, got, ok,
+				want)
 		}
 	}
-	if got[0].value != "Lokasi" {
-		t.Errorf("the block holds %q, want the Lokasi of its top-left "+
-			"cell", got[0].value)
+	for _, ref := range []string{"", "1B:2C", "B3:", ":D5"} {
+		if got, ok := parseRange(ref); ok {
+			t.Errorf("parseRange(%q) = %+v, want it refused", ref, got)
+		}
+	}
+
+	for n, inside := range map[int]bool{
+		1: false, 2: true, 3: true, 4: true, 5: false,
+	} {
+		// The block starts a row further down than it does a column.
+		if block.contains(4, n) != inside ||
+			block.contains(n+1, 3) != inside {
+			t.Errorf("column %d or row %d is on the wrong side of the "+
+				"block's edge", n, n+1)
+		}
 	}
 }
 
@@ -630,81 +645,6 @@ func TestLinkFromMemoryStaysRelative(t *testing.T) {
 	}
 }
 
-// Close lets go of what excelize holds and nothing of the grid, so a
-// caller that only reads cells can close as soon as the workbook is
-// open. Everything that reads the grid answers after Close as before.
-//
-// Link says the File is closed, where ErrNoLink would be an answer about
-// a cell nobody looked at: row 9 carries a link. Hyperlink has no error
-// to say it with, and answers "" without reaching for the workbook.
-func TestTheGridOutlivesClose(t *testing.T) {
-	wb, err := OpenBytes(fixtureBytes(t), fixtureLayout())
-	if err != nil {
-		t.Fatalf("OpenBytes: %v", err)
-	}
-	if err := wb.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-
-	if got := wb.Cell(9, "B"); got != "B-2" {
-		t.Errorf("Cell(9, \"B\") = %q after Close, want B-2", got)
-	}
-	if got := wb.Caption("C"); got != "Cabinet" {
-		t.Errorf("Caption(\"C\") = %q after Close, want Cabinet", got)
-	}
-	if err := wb.VerifyHeaders(fixtureColumns()); err != nil {
-		t.Errorf("VerifyHeaders after Close: %v", err)
-	}
-	got := wb.DataRows(fixtureColumns())
-	if want := []int{9, 10, 12}; !slices.Equal(got, want) {
-		t.Errorf("DataRows = %v after Close, want %v", got, want)
-	}
-
-	if got := wb.Hyperlink(9, "E"); got != "" {
-		t.Errorf("Hyperlink(9, \"E\") = %q after Close, want none", got)
-	}
-	if _, err := wb.Link(9, "E"); !errors.Is(err, ErrClosed) {
-		t.Errorf("Link(9, \"E\") after Close = %v, want ErrClosed", err)
-	}
-	if err := wb.Close(); err != nil {
-		t.Errorf("a second Close: %v", err)
-	}
-}
-
-// Close lets go of the workbook itself, and not only of its temporary
-// file. Excelize keeps every part it unpacked for as long as its File is
-// reachable, closed or not, which can be several times the grid, so a
-// File that held on to it would cost a caller that closes early
-// everything the closing was for.
-func TestCloseLetsGoOfTheWorkbook(t *testing.T) {
-	wb, err := OpenBytes(fixtureBytes(t), fixtureLayout())
-	if err != nil {
-		t.Fatalf("OpenBytes: %v", err)
-	}
-	freed := make(chan struct{})
-	runtime.AddCleanup(wb.file, func(c chan struct{}) { close(c) }, freed)
-	if err := wb.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-
-	// A collection frees what nothing reaches, and the cleanup runs
-	// shortly after it. The File itself stays in use below, so the
-	// cleanup runs only if the File has let the workbook go.
-	for range 100 {
-		runtime.GC()
-		select {
-		case <-freed:
-			if got := wb.Cell(9, "B"); got != "B-2" {
-				t.Errorf("Cell(9, \"B\") = %q, want B-2", got)
-			}
-			return
-		case <-time.After(10 * time.Millisecond):
-		}
-	}
-	t.Error("the workbook excelize unpacked is still held after Close")
-	runtime.KeepAlive(wb)
-}
-
 // HasMacros tells a workbook carrying a VBA project, which is what an
 // .xlsm renamed to .xlsx still is, from one that does not.
 //
@@ -739,7 +679,6 @@ func TestHasMacros(t *testing.T) {
 		if got := wb.HasMacros(); got != c.want {
 			t.Errorf("%s: HasMacros = %t, want %t", name, got, c.want)
 		}
-		_ = wb.Close()
 	}
 }
 

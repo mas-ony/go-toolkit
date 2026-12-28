@@ -49,6 +49,12 @@
 // from the base as well; a repository whose statement differs declares a
 // method of the same name, which shadows the promoted one.
 //
+// NewBaseRepo panics on a TableSpec that contradicts itself or names a
+// column the model has no field for, so a misspelled column stops the
+// program at startup instead of failing the first request that reads or
+// writes it. A test finds one without a database, by calling the
+// constructor with a nil *sqlx.DB.
+//
 // # Errors are returned, not logged
 //
 // BaseRepo logs nothing of its own accord. Every error it returns names
@@ -203,10 +209,11 @@
 //	go test -tags integration -run Integration ./crud
 //
 // What only it can show is that each engine accepts the statements as
-// written, a reserved column name included, that pages of equal rows hold
-// each row once, that a stamp left NULL takes the server's clock, a
-// patch's as well, and that RequireOneRow counts the rows an UPDATE
-// matched under ClientFoundRows and the rows it changed without it. Its
-// tables are created and dropped by the tests, so the DSNs must point at
-// a scratch database.
+// written, a reserved column name included, that it returns a selected
+// column under the name NewBaseRepo looks for a field by, that pages of
+// equal rows hold each row once, that a stamp left NULL takes the
+// server's clock, a patch's as well, and that RequireOneRow counts the
+// rows an UPDATE matched under ClientFoundRows and the rows it changed
+// without it. Its tables are created and dropped by the tests, so the
+// DSNs must point at a scratch database.
 package crud

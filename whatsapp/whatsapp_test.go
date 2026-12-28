@@ -2,8 +2,12 @@ package whatsapp
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"go/ast"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -13,6 +17,7 @@ import (
 	"github.com/rs/zerolog"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/types"
+	waLog "go.mau.fi/whatsmeow/util/log"
 )
 
 // Every test in this file drives a Service whose client field is a NIL
@@ -843,7 +848,8 @@ func TestNilServiceIsNotConfigured(t *testing.T) {
 func TestStoreDSN(t *testing.T) {
 	t.Parallel()
 
-	const pragmas = "?_pragma=busy_timeout(10000)&_pragma=foreign_keys(1)"
+	const options = "?_pragma=busy_timeout(10000)&_pragma=foreign_keys(1)" +
+		"&modeof="
 
 	tests := []struct {
 		name, path, want string
@@ -851,19 +857,20 @@ func TestStoreDSN(t *testing.T) {
 		{
 			"empty falls back to the default",
 			"",
-			"file:" + DefaultStorePath + pragmas,
+			"file:" + DefaultStorePath + options + DefaultStorePath,
 		},
 		{
 			"a relative path is used as given",
 			"var/whatsapp.db",
-			"file:var/whatsapp.db" + pragmas,
+			"file:var/whatsapp.db" + options + "var%2Fwhatsapp.db",
 		},
 		{
 			// One slash after "file:" is an absolute path to SQLite,
 			// so nothing has to tell the two shapes apart.
 			"an absolute path needs no special case",
 			"/var/lib/app/whatsapp.db",
-			"file:/var/lib/app/whatsapp.db" + pragmas,
+			"file:/var/lib/app/whatsapp.db" + options +
+				"%2Fvar%2Flib%2Fapp%2Fwhatsapp.db",
 		},
 		{
 			// Without the escape this truncates at the "?" and opens
@@ -872,24 +879,26 @@ func TestStoreDSN(t *testing.T) {
 			// forgotten its pairing.
 			"a question mark cannot open the query",
 			"odd?dir/whatsapp.db",
-			"file:odd%3Fdir/whatsapp.db" + pragmas,
+			"file:odd%3Fdir/whatsapp.db" + options +
+				"odd%3Fdir%2Fwhatsapp.db",
 		},
 		{
 			"a hash cannot open a fragment",
 			"reports#2/whatsapp.db",
-			"file:reports%232/whatsapp.db" + pragmas,
+			"file:reports%232/whatsapp.db" + options +
+				"reports%232%2Fwhatsapp.db",
 		},
 		{
 			// SQLite decodes percent-escapes, so a literal "%" has to
 			// survive as one.
 			"a percent is escaped, and the escapes are not rescanned",
 			"100%/whatsapp.db",
-			"file:100%25/whatsapp.db" + pragmas,
+			"file:100%25/whatsapp.db" + options + "100%25%2Fwhatsapp.db",
 		},
 		{
 			"every special character at once",
 			"a%b?c#d.db",
-			"file:a%25b%3Fc%23d.db" + pragmas,
+			"file:a%25b%3Fc%23d.db" + options + "a%25b%3Fc%23d.db",
 		},
 	}
 
@@ -901,6 +910,49 @@ func TestStoreDSN(t *testing.T) {
 					tc.path, got, tc.want)
 			}
 		})
+	}
+}
+
+// Whoever reads the store can send as the account, and the journal SQLite
+// writes beside it holds pages of it, so both are for their owner alone.
+// The path is full of what an address reads as syntax, because one escaped
+// wrongly would name another file.
+func TestOnlyTheOwnerReadsTheStore(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("a file has no such mode here")
+	}
+
+	path := filepath.Join(t.TempDir(), "a b+c&d;e%20f=g.db")
+	store, err := openStore(t.Context(), path, waLog.Noop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+
+	// The journal is there for as long as a write is not finished.
+	db, err := sql.Open("sqlite3", storeDSN(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec("CREATE TABLE t (a)"); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, file := range []string{path, path + "-journal"} {
+		info, err := os.Stat(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode := info.Mode().Perm(); mode != 0o600 {
+			t.Errorf("%s has mode %o, want 600", file, mode)
+		}
 	}
 }
 

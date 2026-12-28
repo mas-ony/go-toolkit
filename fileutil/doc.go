@@ -1,5 +1,5 @@
-// Package fileutil accepts a user-supplied file, stores it on disk, reads
-// it back, and cleans it up.
+// Package fileutil accepts a user-supplied file, stores it on disk, finds
+// it again, and cleans it up.
 //
 // It depends on nothing outside the standard library and holds no state
 // beyond its configuration.

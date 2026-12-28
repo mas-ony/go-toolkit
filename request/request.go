@@ -70,7 +70,7 @@ func positiveID(id int, param string) (int, error) {
 
 // isDate reports whether s is a calendar date spelled exactly as
 // time.DateOnly spells one: four digits of year, two of month and two of
-// day, joined by hyphens, naming a day its month has. Date and DatePtr
+// day, joined by hyphens, naming a day its month has. Date and DateBound
 // share it, so the two cannot drift apart on what a date is.
 func isDate(s string) bool {
 	_, err := time.Parse(time.DateOnly, s)
@@ -155,7 +155,7 @@ func QueryID(c fiber.Ctx, param string) (int, error) {
 //
 // The text comes back rather than a time.Time because the text is what a
 // repository binds; see the package documentation on dates. A query
-// parameter that bounds a list belongs in DatePtr instead.
+// parameter that bounds a list belongs in DateBound instead.
 func Date(c fiber.Ctx, param string) (string, error) {
 	raw := c.Params(param)
 	if !isDate(raw) {
@@ -318,39 +318,23 @@ func BoolPtr(c fiber.Ctx, key string) *bool {
 	return nil
 }
 
-// DatePtr returns a query value that is a plain calendar date, as Date
-// reads one, or nil when the parameter is absent, empty or spelled any
-// other way. It reads the value through StringPtr and keeps it only when
-// it is a date, so the white space around it is trimmed and the date is
-// copied out of the request exactly as StringPtr does both.
-//
-// It is for the bounds of a date range a list is filtered by, where nil
-// means what it means for every pointer here: do not filter. A malformed
-// bound therefore widens the result rather than failing the request, the
-// trade IntPtr makes for a malformed number. DateBound makes the other
-// trade.
-func DatePtr(c fiber.Ctx, key string) *string {
-	if v := StringPtr(c, key); v != nil && isDate(*v) {
-		return v
-	}
-	return nil
-}
-
 // NewBounds returns a Bounds reading the query of c.
 func NewBounds(c fiber.Ctx) *Bounds {
 	return &Bounds{c: c}
 }
 
-// DateBound reads a query value as DatePtr does, with one difference: a
-// value that is there and is not a date fails the request instead of
-// being read as "do not filter". It yields nil and the 400 Date gives,
-// "invalid <key>". A parameter that is absent, empty or blank is nil
-// with no error, as with DatePtr.
+// DateBound returns a query value that is a plain calendar date, as Date
+// reads one, or nil when the parameter is absent, empty or blank, which
+// means what it means for every pointer here: do not filter. It reads the
+// value through StringPtr, so the white space around it is trimmed and the
+// date is copied out of the request.
 //
-// It is for the bound of a range whose loss changes what the answer
-// means, not only how long it is: a report or an export over a period,
-// where a range that quietly widened would come back looking right.
-// Bounds reads several of them with one error check.
+// A value that is there and is not a date fails the request instead of
+// being read as "do not filter": it yields nil and the 400 Date gives,
+// "invalid <key>". Losing the bound of a range changes what the answer
+// means, not only how long it is: a report or an export over a period that
+// quietly widened would come back looking right. Bounds reads several of
+// them with one error check.
 func DateBound(c fiber.Ctx, key string) (*string, error) {
 	v := StringPtr(c, key)
 	if v == nil {

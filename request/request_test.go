@@ -4,10 +4,10 @@ package request
 // values under test are the ones a handler receives: ID, QueryID, Key
 // and Date and the one 400 they return, the junk-skipping in IDs, the
 // paging defaults and ceiling, Sort and Cols, the answers of each
-// pointer helper, DateBound and the 400 it gives where DatePtr reads
-// nil, the first-failure rule of Bounds, and the cloning of every string
-// that leaves the package. Buffer reuse across requests needs a real
-// listener and is in request_integration_test.go.
+// pointer helper, DateBound and the 400 it gives, the first-failure
+// rule of Bounds, and the cloning of every string that leaves the
+// package. Buffer reuse across requests needs a real listener and is in
+// request_integration_test.go.
 
 import (
 	"errors"
@@ -346,30 +346,9 @@ func TestIntPtr(t *testing.T) {
 	})
 }
 
-// DatePtr trims the value and keeps it when it is in time.DateOnly's
-// layout; every other spelling, a blank and an absent parameter are nil.
-func TestDatePtr(t *testing.T) {
-	probe(t, "/items?a=2026-01-02&b=%202024-02-29%20&c=2026-1-2"+
-		"&d=2026-02-30&e=2026-01-02T00:00:00&f=garbage&g=",
-		func(c fiber.Ctx) {
-			want := map[string]string{"a": "2026-01-02", "b": "2024-02-29"}
-			for key, day := range want {
-				if got := DatePtr(c, key); got == nil || *got != day {
-					t.Errorf("%s = %v, want %s", key, got, day)
-				}
-			}
-			for _, key := range []string{"c", "d", "e", "f", "g",
-				"absent"} {
-				if got := DatePtr(c, key); got != nil {
-					t.Errorf("%s = %q, want nil", key, *got)
-				}
-			}
-		})
-}
-
-// DateBound accepts what DatePtr accepts, reads an absent or blank
-// parameter as no bound, and answers anything else with the 400 naming
-// the parameter.
+// DateBound trims the value and accepts it in time.DateOnly's layout,
+// reads an absent or blank parameter as no bound, and answers anything
+// else with the 400 naming the parameter.
 func TestDateBound(t *testing.T) {
 	probe(t, "/items?a=2026-01-02&b=%202024-02-29%20&c=2026-1-2"+
 		"&d=2026-02-30&e=2026-01-02T00:00:00&f=garbage&g=&h=%20",
@@ -475,11 +454,6 @@ func TestQueryValuesAreCloned(t *testing.T) {
 			unsafe.StringData(got[0].Col) ==
 				unsafe.StringData(c.Query("sort")) {
 			t.Error("Sort kept the request buffer")
-		}
-		if got := DatePtr(c, "from"); got == nil ||
-			unsafe.StringData(*got) ==
-				unsafe.StringData(c.Query("from")) {
-			t.Error("DatePtr kept the request buffer")
 		}
 		if got, err := DateBound(c, "from"); err != nil || got == nil ||
 			unsafe.StringData(*got) ==

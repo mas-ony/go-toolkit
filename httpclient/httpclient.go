@@ -74,11 +74,10 @@ type Error struct {
 // could hold.
 type Options struct {
 	// TrimPathSuffix is stripped from the end of the base URL's path
-	// when present, e.g. "/api/v1", both for the configured base and
-	// for any base passed to WithBaseURL. Pasting a URL out of a
-	// browser is the obvious thing to do, and silently doubling the
-	// prefix produces 404s that look like a missing route rather than a
-	// bad setting. A trailing slash on it is tolerated.
+	// when present, e.g. "/api/v1". Pasting a URL out of a browser is
+	// the obvious thing to do, and silently doubling the prefix produces
+	// 404s that look like a missing route rather than a bad setting. A
+	// trailing slash on it is tolerated.
 	TrimPathSuffix string
 
 	// Headers are sent on every request. Accept is defaulted to
@@ -97,21 +96,14 @@ type Options struct {
 }
 
 // Client is an HTTP client bound to one service at one base URL.
-// WithBaseURL derives a client for another base that shares this one's
-// transport.
 //
-// It is safe for concurrent use. Nothing on it is written after New or
-// WithBaseURL returns, and each request is taken fresh off the
-// transport, so one client is meant to be shared rather than built per
-// call. Building one per call would also throw away the connection pool
-// behind it.
+// It is safe for concurrent use. Nothing on it is written after New
+// returns, and each request is taken fresh off the transport, so one
+// client is meant to be shared rather than built per call. Building one
+// per call would also throw away the connection pool behind it.
 type Client struct {
 	base *url.URL
 	hc   *client.Client
-
-	// suffix is Options.TrimPathSuffix as New was given it, kept so
-	// that WithBaseURL trims a base the way New trimmed the first.
-	suffix string
 
 	retries int
 	noRetry map[string]bool
@@ -259,14 +251,12 @@ func messageFrom(payload []byte) string {
 }
 
 // parseBase checks a base URL and takes suffix off the end of its path.
-// New and WithBaseURL both go through it, and the checks are
-// upstream.ParseBaseURL, the ones config.ClientConfig.Validate makes on
-// fiber.client.base_url, so a base that arrives at run time passes exactly
-// the checks one read from configuration does.
+// The checks are upstream.ParseBaseURL, the ones
+// config.ClientConfig.Validate makes on fiber.client.base_url, so a base
+// from a config built in code passes exactly the checks one read from
+// configuration does.
 //
-// The errors name no key and no flag, for the reason New gives. A base
-// passed to WithBaseURL may come from a table or a request as easily as
-// from config.yaml, and only the caller knows which.
+// The errors name no key and no flag, for the reason New gives.
 //
 // No error quotes a credential. A base carrying userinfo is refused rather
 // than sent: every URL built on it would carry the userinfo, and Error, the
@@ -380,7 +370,6 @@ func New(cfg *config.ClientConfig, opt Options) (*Client, error) {
 	return &Client{
 		base:     u,
 		hc:       hc,
-		suffix:   opt.TrimPathSuffix,
 		retries:  retries,
 		noRetry:  noRetry,
 		username: cfg.Username,
@@ -488,47 +477,6 @@ func (c *Client) answer(method, target, challenge string) (string, error) {
 		return "", err
 	}
 	return ch.Answer(method, target, c.username, c.password)
-}
-
-// WithBaseURL returns a client for another base URL. It shares this
-// client's transport, and with it the connection pool, the headers and
-// token, the TLS setting, the retry budget and the logger; only the
-// base differs. The base is checked as New checks one, and the
-// TrimPathSuffix New was given comes off it as well, since a suffix is
-// a fact about the far service's routes and another deployment of that
-// service has the same ones.
-//
-// This is how a base known only at run time is reached: a region, a
-// tenant or a fiscal year whose root URL is read from a table rather
-// than from config.yaml. Nothing is dialled and the receiver is not
-// written, so a call per request is cheap, and the transport pools its
-// connections per host, so a base visited again reuses them whether or
-// not the derived client was kept.
-//
-// It is not the transport's own SetBaseURL, and cannot be. That sets
-// one base for every request the transport makes, so switching it per
-// call on a shared client sends one goroutine's request to another's
-// base. Do hands the transport an absolute URL, which it sends as it
-// stands, so the base lives here and nowhere else.
-//
-// # The token goes with it
-//
-// The derived client sends the Authorization header and every entry in
-// Options.Headers to the new host, and skips certificate checks there
-// too when ClientConfig.Insecure is set. Derive only for hosts that
-// token is meant for, such as one service deployed per region. A base
-// taken from an inbound request rather than from something an operator
-// maintains lets whoever sent it point the token at a host of their
-// choosing. A service that takes a different token needs a client of
-// its own, built with New.
-func (c *Client) WithBaseURL(raw string) (*Client, error) {
-	u, err := parseBase(raw, c.suffix)
-	if err != nil {
-		return nil, err
-	}
-	d := *c
-	d.base = u
-	return &d, nil
 }
 
 // URL builds an absolute URL for a path under the base.

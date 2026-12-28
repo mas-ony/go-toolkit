@@ -148,7 +148,7 @@
 //
 // # What the tests hold in place
 //
-// The unit suite covers the parts that need no workbook: the counters and
+// The suite covers the parts that need no workbook: the counters and
 // their ordering, the outcome helpers, the report sort, the registry
 // including the panic and the global-state restore, every Table
 // constructor and every arm of Validate and Apply, and the exact text of
@@ -167,14 +167,11 @@
 // UploadLayout.Check. It holds the readers' notes to the same text Apply
 // gives, since both follow one rule.
 //
-// importer_integration_test.go drives Execute end to end against a real
-// workbook written to a temporary directory, with a dataset that records
-// what it was asked to do. That is the only way to reach the ordering
-// Execute promises between the header check, Prepare and Import, the
-// limit, the cancellation check, and the merge of Prepare's parse failures
-// into the imported rows.
+// Execute is driven end to end, against a real workbook written to a
+// temporary directory and with a dataset that records what it was asked to
+// do. That is the only way to reach the ordering Execute promises between
+// the header check, Prepare and Import, the limit, the cancellation check,
+// and the merge of Prepare's parse failures into the imported rows.
 //
-//	go test -tags integration -run Integration ./importer
-//
-// It needs no server and no configuration.
+// No test here needs a server or any configuration.
 package importer

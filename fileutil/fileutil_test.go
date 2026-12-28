@@ -120,7 +120,6 @@ func restoreExts(t *testing.T) {
 	extMu.Lock()
 	exts := maps.Clone(extTypes)
 	allowed := maps.Clone(allowedTypes)
-	containers := maps.Clone(containerSniffs)
 	extMu.Unlock()
 
 	t.Cleanup(func() {
@@ -128,7 +127,6 @@ func restoreExts(t *testing.T) {
 		defer extMu.Unlock()
 		extTypes = exts
 		allowedTypes = allowed
-		containerSniffs = containers
 	})
 }
 
@@ -356,16 +354,16 @@ func TestPathFindsWhatWriteStored(t *testing.T) {
 					"Write(%q) returned %q, which Path cannot resolve: %v",
 					supplied, stored, err)
 			}
-			if _, err := Read(uploadDir, testID, stored); err != nil {
-				t.Errorf("Read(%q): %v", stored, err)
+			if _, err := os.ReadFile(Path(uploadDir, testID, stored)); err != nil {
+				t.Errorf("reading %q: %v", stored, err)
 			}
 		})
 	}
 }
 
-// What Write stores, Read returns and Stat sizes, under the name Write
+// What Write stores is what Path names and Stat sizes, under the name Write
 // reports.
-func TestWriteReadStatRoundTrip(t *testing.T) {
+func TestWriteStatRoundTrip(t *testing.T) {
 	t.Parallel()
 
 	uploadDir := t.TempDir()
@@ -376,12 +374,12 @@ func TestWriteReadStatRoundTrip(t *testing.T) {
 		t.Errorf("returned name: got %q, want %q", name, "scan.pdf")
 	}
 
-	got, err := Read(uploadDir, testID, name)
+	got, err := os.ReadFile(Path(uploadDir, testID, name))
 	if err != nil {
-		t.Fatalf("Read: %v", err)
+		t.Fatalf("reading it back: %v", err)
 	}
 	if string(got) != string(data) {
-		t.Errorf("Read: got %q, want %q", got, data)
+		t.Errorf("contents: got %q, want %q", got, data)
 	}
 
 	info, err := Stat(uploadDir, testID, name)
@@ -450,9 +448,9 @@ func TestWriteOverwritesTheSameName(t *testing.T) {
 	mustWrite(t, uploadDir, testID, "scan.pdf", []byte("first"))
 	mustWrite(t, uploadDir, testID, "scan.pdf", []byte("second"))
 
-	got, err := Read(uploadDir, testID, "scan.pdf")
+	got, err := os.ReadFile(Path(uploadDir, testID, "scan.pdf"))
 	if err != nil {
-		t.Fatalf("Read: %v", err)
+		t.Fatalf("reading it back: %v", err)
 	}
 	if string(got) != "second" {
 		t.Errorf("contents: got %q, want %q", got, "second")
@@ -693,26 +691,20 @@ func TestWriteLeavesExistingDirectoryModesAlone(t *testing.T) {
 	}
 }
 
-// TestReadMissingIsUnwrappedNotExist backs the doc comment's promise that
+// TestStatMissingIsUnwrappedNotExist backs the doc comment's promise that
 // callers can use errors.Is to tell "the row names a file that is not there"
 // apart from a genuine I/O failure. Wrapping the error with %w would still
 // satisfy errors.Is; returning a fmt.Errorf with %v would not.
-func TestReadMissingIsUnwrappedNotExist(t *testing.T) {
+func TestStatMissingIsUnwrappedNotExist(t *testing.T) {
 	t.Parallel()
 
-	uploadDir := t.TempDir()
-
-	_, err := Read(uploadDir, testID, "absent.pdf")
-	if !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("Read: got %v, want errors.Is(err, fs.ErrNotExist)", err)
-	}
-	_, err = Stat(uploadDir, testID, "absent.pdf")
+	_, err := Stat(t.TempDir(), testID, "absent.pdf")
 	if !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("Stat: got %v, want errors.Is(err, fs.ErrNotExist)", err)
 	}
 }
 
-// TestStatDoesNotReadTheFile is the reason Stat exists next to Read.
+// TestStatDoesNotReadTheFile is the reason Stat exists.
 //
 // There is no way to observe "did not read" directly, so the assertion is the
 // observable proxy: Stat answers correctly for a file far larger than anything
@@ -771,8 +763,8 @@ func TestCopyUniqueSuffixesBeforeTheExtension(t *testing.T) {
 		if n != 2 {
 			t.Errorf("bytes copied: got %d, want 2", n)
 		}
-		if got, err := Read(uploadDir, testID, name); err != nil {
-			t.Errorf("Read(%q): %v", name, err)
+		if got, err := os.ReadFile(Path(uploadDir, testID, name)); err != nil {
+			t.Errorf("reading %q: %v", name, err)
 		} else if string(got) != "v1" {
 			t.Errorf("contents of %q: got %q, want %q", name, got, "v1")
 		}
@@ -780,7 +772,7 @@ func TestCopyUniqueSuffixesBeforeTheExtension(t *testing.T) {
 
 	// The source is untouched. This is the difference from Write, and the
 	// reason CopyUnique exists rather than a second call to it.
-	if got, err := Read(uploadDir, testID, "letter.docx"); err != nil {
+	if got, err := os.ReadFile(Path(uploadDir, testID, "letter.docx")); err != nil {
 		t.Errorf("the source file is gone: %v", err)
 	} else if string(got) != "v1" {
 		t.Errorf("the source was overwritten: got %q", got)
@@ -935,8 +927,8 @@ func TestCopyUniqueIsAtomicUnderConcurrency(t *testing.T) {
 	// And every copy holds the source bytes: a name handed out twice shows
 	// up as a short or doubled file even where the count lines up.
 	for name := range names {
-		if got, err := Read(uploadDir, testID, name); err != nil {
-			t.Errorf("Read(%q): %v", name, err)
+		if got, err := os.ReadFile(Path(uploadDir, testID, name)); err != nil {
+			t.Errorf("reading %q: %v", name, err)
 		} else if string(got) != "v1" {
 			t.Errorf("%q holds %q, want the source bytes", name, got)
 		}
@@ -1555,49 +1547,23 @@ func TestRegisterExtsNormalisesTheContentType(t *testing.T) {
 	}
 }
 
-// TestRegisteringATextSubtypeNeedsAContainer pins the guidance on OfficeExts,
-// which is easy to get half right.
+// TestRegisteringATextSubtypeOnlyAdmitsTheName pins the note on OfficeExts.
 //
 // Go's sniffer reports "text/plain; charset=utf-8" for a CSV, so
-// registering .csv as text/csv on its own leaves a genuine CSV
+// registering .csv as text/csv leaves a genuine CSV
 // recognised-but-not-accepted and collapsed to application/octet-stream —
-// the registration then buys nothing beyond letting the name past
-// HasAllowedExt. Declaring plain text as the container is what completes it,
-// and it stays narrow: HTML named .csv is still refused, and no other
-// extension gains anything.
-func TestRegisteringATextSubtypeNeedsAContainer(t *testing.T) {
+// the registration buys nothing beyond letting the name past HasAllowedExt.
+func TestRegisteringATextSubtypeOnlyAdmitsTheName(t *testing.T) {
 	restoreExts(t)
 
-	const csv = "text/csv"
-	csvBytes := []byte("kode,no_hak\n35.002,12\n")
+	RegisterExt(".csv", "text/csv")
 
-	RegisterExt(".csv", csv)
-	if got := DetectContentType("data.csv", csvBytes); got != genericType {
-		t.Errorf(
-			"DetectContentType before the container declaration: got %q, "+
-				"want %q",
-			got,
-			genericType)
+	if !HasAllowedExt("data.csv") {
+		t.Error("HasAllowedExt refuses a registered extension")
 	}
-
-	RegisterContainer(csv, "text/plain; charset=utf-8")
-
-	if got := DetectContentType("data.csv", csvBytes); got != csv {
-		t.Errorf("DetectContentType: got %q, want %q", got, csv)
-	}
-	if got := DetectContentType("data.csv", htmlBytes); got != genericType {
-		t.Errorf(
-			"html named .csv: got %q, want %q — the container exception must "+
-				"not admit a different text type",
-			got,
-			genericType)
-	}
-	if got := DetectContentType("scan.pdf", csvBytes); got != genericType {
-		t.Errorf(
-			"plain text named .pdf: got %q, want %q — declaring one "+
-				"container must not loosen every other extension",
-			got,
-			genericType)
+	got := DetectContentType("data.csv", []byte("kode,no_hak\n35.002,12\n"))
+	if got != genericType {
+		t.Errorf("DetectContentType: got %q, want %q", got, genericType)
 	}
 }
 
@@ -1655,27 +1621,6 @@ func TestContainerExceptionIsKeyedOnTheFormat(t *testing.T) {
 				"DetectContentType(%q): got %q, want %q (%s)",
 				c.supplied, got, genericType, c.why)
 		}
-	}
-}
-
-// TestRegisterContainerDeclaresANewContainer covers the exported hook, for a
-// project carrying a zip-backed format this package does not know.
-func TestRegisterContainerDeclaresANewContainer(t *testing.T) {
-	restoreExts(t)
-
-	const epub = "application/epub+zip"
-	RegisterExt(".epub", epub)
-
-	// Before the declaration the sniff is one layer too shallow and is
-	// refused, which is the conservative default.
-	if got := DetectContentType("book.epub", zipBytes); got == epub {
-		t.Fatal("an undeclared container was refined from its sniff")
-	}
-
-	RegisterContainer(epub, "application/zip")
-
-	if got := DetectContentType("book.epub", zipBytes); got != epub {
-		t.Errorf("DetectContentType: got %q, want %q", got, epub)
 	}
 }
 
@@ -1844,151 +1789,5 @@ func TestDefaultLimits(t *testing.T) {
 		t.Errorf(
 			"MaxFileBytes default: got %d, want %d (20 MiB)",
 			MaxFileBytes, 20<<20)
-	}
-}
-
-// TestDecodeBase64File covers each shape a client actually sends. The
-// tolerance is the point: a browser FileReader produces a data URL, several
-// languages' encoders omit padding or wrap at 76 columns, and
-// base64.StdEncoding.DecodeString refuses the last two outright.
-func TestDecodeBase64File(t *testing.T) {
-	t.Parallel()
-
-	const want = "Hello World"
-	cases := []struct {
-		name    string
-		payload string
-	}{
-		{"padded", "SGVsbG8gV29ybGQ="},
-		{"unpadded", "SGVsbG8gV29ybGQ"},
-		{"data url", "data:application/pdf;base64,SGVsbG8gV29ybGQ="},
-		{"data url uppercase", "DATA:text/plain;BASE64,SGVsbG8gV29ybGQ="},
-		{"line wrapped", "SGVsbG8g\nV29ybGQ="},
-		{"spaces", "SGVsbG8g V29ybGQ ="},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			got, err := DecodeBase64File(c.payload)
-			if err != nil {
-				t.Fatalf("DecodeBase64File: %v", err)
-			}
-			if string(got) != want {
-				t.Errorf("got %q, want %q", got, want)
-			}
-		})
-	}
-}
-
-// TestDecodeBase64FileURLSafeAlphabet checks the detection rule: '-' and '_'
-// are illegal in the standard alphabet, so their presence identifies the
-// URL-safe one without a flag from the caller and without misreading any valid
-// standard payload.
-func TestDecodeBase64FileURLSafeAlphabet(t *testing.T) {
-	t.Parallel()
-
-	// 0xFB 0xFF encodes as "+/8=" in the standard alphabet and "-_8=" in the
-	// URL-safe one.
-	got, err := DecodeBase64File("-_8=")
-	if err != nil {
-		t.Fatalf("DecodeBase64File: %v", err)
-	}
-	if want := []byte{0xFB, 0xFF}; string(got) != string(want) {
-		t.Errorf("got % x, want % x", got, want)
-	}
-}
-
-// TestDecodeBase64FileRejectsEmpty separates "no file was sent" from "the file
-// failed to decode", which are different problems for the caller.
-func TestDecodeBase64FileRejectsEmpty(t *testing.T) {
-	t.Parallel()
-
-	for _, payload := range []string{"", "   ", "\n\t", "data:,"} {
-		if _, err := DecodeBase64File(payload); err == nil {
-			t.Errorf("DecodeBase64File(%q) succeeded, want an error", payload)
-		}
-	}
-}
-
-// TestDecodeBase64FileDoesNotTruncateAtAnyComma is why the data-URL prefix is
-// only stripped when the text before the comma looks like one.
-//
-// Cutting unconditionally is harmless for valid base64, whose alphabet has no
-// comma — and it silently halves anything else, turning a malformed payload
-// into a confusing decode error instead of an honest one.
-func TestDecodeBase64FileDoesNotTruncateAtAnyComma(t *testing.T) {
-	t.Parallel()
-
-	_, err := DecodeBase64File("not base64 at all,SGVsbG8gV29ybGQ=")
-	if err == nil {
-		t.Fatal("a payload with a stray comma decoded; it was cut in half")
-	}
-	if strings.Contains(err.Error(), "payload is empty") {
-		t.Errorf("misleading error for a malformed payload: %v", err)
-	}
-}
-
-// TestDecodeBase64FileChecksSizeBeforeDecoding is the allocation guard. Four
-// base64 characters are three bytes, so an over-limit payload is known to be
-// over the limit from the string alone — and decoding it first would be an
-// allocation the process never needed to make.
-func TestDecodeBase64FileChecksSizeBeforeDecoding(t *testing.T) {
-	restoreLimits(t)
-
-	MaxFileBytes = 16
-
-	// Deliberately not valid base64. If the size check ran after the decode,
-	// the error would name the alphabet rather than the limit.
-	payload := strings.Repeat("!", 1024)
-	_, err := DecodeBase64File(payload)
-	if err == nil {
-		t.Fatal("an over-limit payload decoded")
-	}
-	if !strings.Contains(err.Error(), MaxFileLabel()) {
-		t.Errorf(
-			"error %q does not name the %s limit, so the size check ran "+
-				"after the decode", err, MaxFileLabel())
-	}
-}
-
-// TestDecodeBase64FileChecksTheDecodedSize covers the second check, which the
-// first cannot replace: the pre-check is an estimate from the encoded length,
-// and whitespace and padding make it approximate.
-func TestDecodeBase64FileChecksTheDecodedSize(t *testing.T) {
-	restoreLimits(t)
-
-	MaxFileBytes = 4
-
-	// The estimate is len/4*3, rounded DOWN, so an unpadded payload of seven
-	// characters is read as three bytes and decodes to five. Under a cap of
-	// four the pre-check waves it through and only the second check refuses
-	// it, which is the case that would survive removing that check.
-	const payload = "SGVsbG8" // "Hello", unpadded
-
-	if approx := len(payload) / 4 * 3; approx > MaxFileBytes {
-		t.Fatalf(
-			"fixture is wrong: the pre-check already refuses %d bytes",
-			approx)
-	}
-	_, err := DecodeBase64File(payload)
-	if err == nil {
-		t.Fatal("a payload decoding to 5 bytes passed a 4-byte cap")
-	}
-	if !strings.Contains(err.Error(), "5 bytes") {
-		t.Errorf("error %q does not report the decoded length", err)
-	}
-}
-
-// RegisterContainer trims both values, as RegisterExts trims its own, so a
-// declaration written with a stray space still refines the sniff instead
-// of silently matching nothing. The extension and type are made up, so no
-// other test's table is touched.
-func TestRegisterContainerTrimsItsValues(t *testing.T) {
-	t.Parallel()
-	RegisterExt(".zqcsv", "text/x-zq-csv")
-	RegisterContainer("  text/x-zq-csv ", " text/plain; charset=utf-8  ")
-	if got := DetectContentType("data.zqcsv",
-		[]byte("a,b\n1,2\n")); got != "text/x-zq-csv" {
-		t.Errorf("DetectContentType = %q, want text/x-zq-csv", got)
 	}
 }

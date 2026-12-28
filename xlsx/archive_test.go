@@ -1,20 +1,24 @@
 package xlsx
 
-// Tests for archive.go: the cap on what a workbook may expand to, what
-// is told apart from a workbook, where a sheet's XML is found, and the
-// reading of it — what a cell yields, what a sheet takes in memory, and
-// a sheet that cannot be read to its end.
+// Tests for archive.go: the caps on what a workbook may expand to and its
+// cells may show, what is told apart from a workbook, where a sheet's XML
+// is found, and the reading of it — what a cell yields and links to, what a
+// sheet takes in memory and time, and a sheet that cannot be read to its
+// end.
 
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
+	"math/rand/v2"
 	"runtime"
-	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mas-ony/go-toolkit/internal/testutil"
 	"github.com/mas-ony/go-toolkit/internal/testutil/xlsxtest"
@@ -70,6 +74,18 @@ func replaced(
 	}, extra...)
 }
 
+// openExcelize opens book with excelize, whose reading is what this
+// package's is held against, and closes it when the test ends.
+func openExcelize(t *testing.T, book []byte) *excelize.File {
+	t.Helper()
+	f, err := excelize.OpenReader(bytes.NewReader(book))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.Close() })
+	return f
+}
+
 // withRows returns a workbook of one filled cell, A1 holding text as a
 // shared text, with rows, the XML of further ones, after it.
 func withRows(t *testing.T, text, rows string) []byte {
@@ -119,11 +135,6 @@ func declaring(t *testing.T, sizes ...uint64) []byte {
 // across several, and a size near the top of uint64 cannot wrap the sum
 // back under the cap. The archives claim far more than 30 times their
 // size, so the ratio is off here, to test the cap alone.
-//
-// The last two cases are the reason the check cannot be left to
-// excelize. It adds the sizes up as int64, where a size of 2^63 or more
-// is negative: the sum goes DOWN, its limit passes, and the allocation
-// sized by that number panics.
 func TestInspectHoldsTheDirectoryAgainstTheCap(t *testing.T) {
 	testutil.Set(t, &MaxUnzippedRatio, 0)
 	// room is what the cap leaves the sheets once the parts that list
@@ -182,8 +193,8 @@ func TestInspectNamesTheCapExactly(t *testing.T) {
 	}
 }
 
-// Caps of zero are no cap of this package's own. What stays refused is
-// the size excelize cannot add up, which is not a matter of policy.
+// Caps of zero are no cap. What stays refused is a size no int64 holds,
+// which is not a matter of policy: no workbook has it.
 func TestInspectWithoutACap(t *testing.T) {
 	old := MaxUnzippedBytes
 	testutil.Set(t, &MaxUnzippedBytes, 0)
@@ -324,9 +335,8 @@ func TestSheetPartIsFoundByName(t *testing.T) {
 }
 
 // A relationship may give a sheet's part from the root of the package,
-// or by a path that leaves the workbook's folder and comes back, and
-// excelize follows either. The part has to be found the same way here, or
-// such a sheet could not be read.
+// or by a path that leaves the workbook's folder and comes back, and the
+// sheet is read through either.
 func TestSheetPartIsFoundThroughAnyTarget(t *testing.T) {
 	const written = `Target="worksheets/sheet1.xml"`
 	for _, target := range []string{
@@ -334,26 +344,9 @@ func TestSheetPartIsFoundThroughAnyTarget(t *testing.T) {
 	} {
 		book := replaced(t, fixtureBytes(t), relsXML, written,
 			`Target="`+target+`"`)
-
-		// The premise: excelize reads the sheet through this target.
-		wb, err := OpenBytes(book, fixtureLayout())
-		if err != nil {
-			t.Fatalf("%s: OpenBytes: %v", target, err)
-		}
-		rows := wb.RowCount()
-		_ = wb.Close()
-
-		arc, err := inspect(bytes.NewReader(book), int64(len(book)))
-		if err != nil {
-			t.Fatalf("%s: %v", target, err)
-		}
-		found := "no part"
-		if part := arc.part(xlsxtest.Sheet); part != nil {
-			found = part.Name
-		}
-		if rows != 12 || found != sheetXML {
-			t.Errorf("%s: %d rows were read and the sheet found in %s, "+
-				"want 12 rows and %s", target, rows, found, sheetXML)
+		wb := openBytes(t, book, fixtureLayout())
+		if got := wb.RowCount(); got != 12 {
+			t.Errorf("%s: %d rows were read, want 12", target, got)
 		}
 	}
 }
@@ -400,12 +393,15 @@ func TestOpenRefusesASheetItCannotReadToItsEnd(t *testing.T) {
 }
 
 // A row or a cell that says it is where no sheet reaches, or nowhere at
-// all, fails the sheet by name rather than being left out of it.
+// all, fails the sheet by name rather than being left out of it. So does
+// one that does not say, and comes after the last column.
 func TestOpenReportsAPlaceNoSheetHas(t *testing.T) {
 	for old, with := range map[string]string{
 		`<c r="B10"`:  `<c r="10B"`,
 		`<c r="B9"`:   `<c r="XFE9"`,
 		`<row r="12"`: `<row r="1048577"`,
+		`</sheetData>`: `<row>` + strings.Repeat(`<c/>`, 16_385) +
+			`</row></sheetData>`,
 	} {
 		book := replaced(t, fixtureBytes(t), sheetXML, old, with)
 		wb, err := OpenBytes(book, fixtureLayout())
@@ -415,6 +411,26 @@ func TestOpenReportsAPlaceNoSheetHas(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), `reading sheet "Sheet1"`) {
 			t.Errorf("%s: the error does not name the sheet: %v", with, err)
+		}
+	}
+}
+
+// What makes no sense in a damaged workbook is passed over, and the cell
+// after it is still read: a row numbered 0, which is the next one, a
+// shared text past the last or before the first, and an inline text that
+// is not there.
+func TestOpenPassesOverWhatMakesNoSense(t *testing.T) {
+	for _, row := range []string{
+		`<row r="0"><c/>`,
+		`<row r="2"><c t="s"><v>1</v></c>`,
+		`<row r="2"><c t="s"><v>-1</v></c>`,
+		`<row r="2"><c t="inlineStr"/>`,
+	} {
+		wb := openBytes(t, withRows(t, "x", row+`<c><v>7</v></c></row>`),
+			Layout{HeaderRow: 1, FirstRow: 2})
+		if a, b := wb.Cell(2, "A"), wb.Cell(2, "B"); a != "" || b != "7" {
+			t.Errorf("%s: A2 = %q and B2 = %q, want nothing and 7", row, a,
+				b)
 		}
 	}
 }
@@ -472,13 +488,8 @@ func TestOpenReadsWhatExcelizeReads(t *testing.T) {
 		"ISO-8859-1": replaced(t, book, sheetXML,
 			`encoding="UTF-8"`, `encoding="ISO-8859-1"`),
 	} {
-		f, err := excelize.OpenReader(bytes.NewReader(book))
-		if err != nil {
-			t.Fatal(err)
-		}
-		want, err := f.GetRows(xlsxtest.Sheet,
+		want, err := openExcelize(t, book).GetRows(xlsxtest.Sheet,
 			excelize.Options{RawCellValue: true})
-		_ = f.Close()
 		if err != nil || len(want) != 8 {
 			t.Fatalf("%s: excelize answered %d rows and %v, want 8",
 				name, len(want), err)
@@ -577,36 +588,206 @@ func TestOpenTakesWhatTheFileHolds(t *testing.T) {
 	}
 }
 
+// Nor can a sender make a small file slow. Each of these took excelize, or
+// this package before it, seconds or hundreds of megabytes: one row named
+// again and again, rows inside rows, sheets and relationships that all
+// carry one id, sheets that all carry one long target, and styles by the
+// hundred thousand. The ratio is off, as above.
+func TestOpenIsQuickWithAnyFile(t *testing.T) {
+	testutil.Set(t, &MaxUnzippedRatio, 0)
+
+	const bookXML = "xl/workbook.xml"
+	book := fixtureBytes(t)
+	listed := replaced(t, book, bookXML, "</sheets>",
+		strings.Repeat(`<sheet r:id="x"/>`, 4000)+"</sheets>")
+	for name, crafted := range map[string][]byte{
+		"one row a hundred thousand times": withRows(t, "x",
+			strings.Repeat(`<row r="2"><c r="B2"><v>1</v></c></row>`,
+				100_000)),
+		"rows inside rows": withRows(t, "x",
+			strings.Repeat(`<row r="2">`, 1000)+
+				strings.Repeat(`<c><v>1</v></c>`, 4000)+
+				strings.Repeat(`</row>`, 1000)),
+		"sheets of one long target": replaced(t,
+			replaced(t, book, relsXML, `Target="worksheets/`,
+				`Target="`+strings.Repeat("a/../", 12_000)+"worksheets/"),
+			bookXML, "</sheets>",
+			strings.Repeat(`<sheet r:id="rId1"/>`, 20_000)+"</sheets>"),
+		"sheets and relationships of one id": replaced(t, listed, relsXML,
+			"</Relationships>", strings.Repeat(
+				`<Relationship Id="x" Target="y"/>`, 4000)+
+				"</Relationships>"),
+		"half a million styles": replaced(t, book, "xl/styles.xml",
+			"</cellXfs>", strings.Repeat("<xf/>", 500_000)+"</cellXfs>"),
+	} {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		start := time.Now()
+		openBytes(t, crafted, fixtureLayout())
+		took := time.Since(start)
+		runtime.ReadMemStats(&after)
+
+		// Above what each takes, and far below what each took.
+		const most = 200 << 20
+		got := after.TotalAlloc - before.TotalAlloc
+		if got > most || took > 5*time.Second {
+			t.Errorf("%s: opening %d bytes took %v and %d MiB",
+				name, len(crafted), took, got>>20)
+		}
+	}
+}
+
+// Any number of cells can share one text, so what they show together is
+// capped: at the cap a sheet is read, and past it the workbook is refused.
+// A small file may show thirty megabytes, and a larger one ten times what
+// it expands to.
+func TestOpenCapsTheTextCellsShow(t *testing.T) {
+	// showing returns a workbook of cells that each show the same 100,000
+	// characters: A1, and the rows under it.
+	showing := func(cells int) []byte {
+		return withRows(t, strings.Repeat("a", 100_000), strings.Repeat(
+			`<row><c t="s"><v>0</v></c></row>`, cells-1))
+	}
+	filler := make([]byte, 2<<20) // random, so that it does not compress
+	_, _ = rand.NewChaCha8([32]byte{}).Read(filler)
+	larger := replaced(t, showing(315), sheetXML, "<sheetData>",
+		"<!--"+hex.EncodeToString(filler)+"--><sheetData>")
+
+	for _, c := range []struct {
+		name         string
+		book         []byte
+		bytes, ratio int64
+		refusal      string // "" when the workbook is read
+	}{
+		{"at the cap", showing(10), 1_000_000, 0, ""},
+		{"a byte past it", showing(10), 999_999, 0, "999999 bytes"},
+		{"30 MiB", showing(314), 1 << 30, 30, ""},
+		{"past 30 MiB", showing(315), 1 << 30, 30,
+			"more than 10 times its own size"},
+		{"as much in a larger file", larger, 1 << 30, 30, ""},
+	} {
+		testutil.Set(t, &MaxUnzippedBytes, c.bytes)
+		testutil.Set(t, &MaxUnzippedRatio, c.ratio)
+		_, err := OpenBytes(c.book, Layout{HeaderRow: 1})
+		if c.refusal == "" {
+			if err != nil {
+				t.Errorf("%s: %v", c.name, err)
+			}
+			continue
+		}
+		if !errors.Is(err, ErrTooLarge) ||
+			!strings.Contains(err.Error(), "the text its cells show") ||
+			!strings.Contains(err.Error(), c.refusal) {
+			t.Errorf("%s: answered %v, want ErrTooLarge saying %q", c.name,
+				err, c.refusal)
+		}
+	}
+}
+
 // The merged ranges are the ones excelize reports once it has built its
 // model of the sheet, which is what Open never asks it for.
 func TestReadSheetReadsTheMergesExcelizeReports(t *testing.T) {
 	book := fixtureBytes(t)
-
-	f, err := excelize.OpenReader(bytes.NewReader(book))
+	cells, err := openExcelize(t, book).GetMergeCells(xlsxtest.Sheet)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = f.Close() })
-	cells, err := f.GetMergeCells(xlsxtest.Sheet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var want []string
+	want := map[cellRange]bool{}
 	for _, mc := range cells {
-		want = append(want, mc[0])
+		r, ok := parseRange(mc[0])
+		if !ok {
+			t.Fatalf("excelize reports the merge %q", mc[0])
+		}
+		r.text = mc.GetCellValue()
+		want[r] = true
 	}
 
-	arc, err := inspect(bytes.NewReader(book), int64(len(book)))
-	if err != nil {
-		t.Fatal(err)
+	got := map[cellRange]bool{}
+	for _, r := range openBytes(t, book, fixtureLayout()).merges {
+		got[r] = true
 	}
-	_, got, err := arc.readSheet(xlsxtest.Sheet)
-	if err != nil {
-		t.Fatal(err)
+	if len(want) != 3 || !maps.Equal(got, want) {
+		t.Errorf("readSheet read %v, excelize reports %v", got, want)
 	}
-	slices.Sort(want)
-	slices.Sort(got)
-	if len(want) != 3 || !slices.Equal(got, want) {
-		t.Errorf("readSheet read %q, excelize reports %q", got, want)
+}
+
+// Hyperlink answers what excelize answers, for every cell of a sheet that
+// carries each kind of link: to a file, on one cell and on a block, into
+// the workbook, by a formula, by a formula that cells share or that a
+// merged block holds, and a link of an id nothing explains, under which
+// the formula counts.
+func TestHyperlinkReadsWhatExcelizeReads(t *testing.T) {
+	book := xlsxtest.WorkbookBytes(t, func(t *testing.T, f *excelize.File) {
+		setLink(t, f, "A1", `scans\satu dua.pdf`)
+		setLink(t, f, "A2", " spasi.pdf ")
+		kind, block := excelize.STCellFormulaTypeShared, "C1:C3"
+		if err := errors.Join(
+			f.SetCellHyperLink(xlsxtest.Sheet, "A3", "Sheet1!B2",
+				"Location"),
+			f.SetCellFormula(xlsxtest.Sheet, "C1",
+				`HYPERLINK("bersama.pdf",A1)`,
+				excelize.FormulaOpts{Type: &kind, Ref: &block}),
+		); err != nil {
+			t.Fatal(err)
+		}
+		setFormula(t, f, "B1", `=HYPERLINK("rumus.pdf","1")`)
+		setFormula(t, f, "B2", `HYPERLINK(A1,"dihitung")`)
+		setFormula(t, f, "B3", `HYPERLINK("tertutup.pdf","3")`)
+		setFormula(t, f, "B5", `HYPERLINK("gabung.pdf","5")`)
+		xlsxtest.MergeCell(t, f, "B5", "C6")
+		setFormula(t, f, "E1", `HYPERLINK("tetap.pdf","1")`)
+	})
+	book = replaced(t, book, sheetXML, "</hyperlinks>",
+		`<hyperlink ref="B3:D5" r:id="rId1"/>`+
+			`<hyperlink ref="E1" r:id="rId99"/>`+
+			`<hyperlink ref="E2" location="Sheet1!A1" r:id="rId1"/>`+
+			`<hyperlink ref="bukan sel" r:id="rId1"/></hyperlinks>`)
+
+	reference := openExcelize(t, book)
+	excelizeReads := func(cell string) string {
+		_, target, err := reference.GetCellHyperLink(xlsxtest.Sheet, cell)
+		if target = strings.TrimSpace(target); err == nil && target != "" {
+			return target
+		}
+		formula, err := reference.GetCellFormula(xlsxtest.Sheet, cell)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return hyperlinkFormulaTarget(formula)
+	}
+	wb := openBytes(t, book, fixtureLayout())
+	linked := 0
+	for row := 1; row <= 7; row++ {
+		for _, col := range []string{"A", "B", "C", "D", "E", "F"} {
+			cell := fmt.Sprintf("%s%d", col, row)
+			want := excelizeReads(cell)
+			if want != "" {
+				linked++
+			}
+			if got := wb.Hyperlink(row, col); got != want {
+				t.Errorf("%s links to %q, excelize reads %q", cell, got,
+					want)
+			}
+		}
+	}
+	if linked != 19 {
+		t.Errorf("%d cells carry a link, want 19 to compare", linked)
+	}
+}
+
+// A workbook counts dates from 1904 when it says so, in either spelling
+// XML has of true: "1" is Excel's, and "true" excelize's.
+func TestTheEpochIsReadInEitherSpelling(t *testing.T) {
+	book := fixtureBytes(t)
+	for said, want := range map[string]bool{
+		`date1904="1"`: true, `date1904="true"`: true,
+		`date1904="0"`: false, `date1904="entah"`: false, ``: false,
+	} {
+		wb := openBytes(t, replaced(t, book, "xl/workbook.xml",
+			"<workbookPr", "<workbookPr "+said), fixtureLayout())
+		if wb.Date1904() != want {
+			t.Errorf("workbookPr with %q: Date1904 = %t, want %t", said,
+				wb.Date1904(), want)
+		}
 	}
 }

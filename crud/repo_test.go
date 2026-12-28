@@ -17,7 +17,8 @@ package crud
 // other error; the OnError hook and LogErrors, which see every failure
 // Wrap reports, those of a scoped copy and of a hand-written method
 // included, and never sql.ErrNoRows; the With* copies; and the panics of
-// a TableSpec that describes its key or its stamps inconsistently.
+// a TableSpec that describes its key, its stamps or its default columns
+// inconsistently or names a column its model has no field for.
 
 import (
 	"bytes"
@@ -1342,4 +1343,78 @@ func TestNewBaseRepoChecksThePatchStamps(t *testing.T) {
 		DefaultSort: "s.id",
 		Writable:    []string{"body"}, Stamps: []string{"logged"},
 		PatchStamps: []string{"logged"}})
+}
+
+// A column without a field in the model stops the program at
+// construction, whichever list names it, and the panic names the column
+// as the server returns it. A field may be embedded, or go by its own
+// name without a tag, as sqlx allows.
+func TestNewBaseRepoChecksTheColumns(t *testing.T) {
+	cols := func(expr string) map[string]string {
+		return map[string]string{"id": "s.id", "body": expr}
+	}
+	for missing, spec := range map[string]TableSpec[stamped, int]{
+		"text":     {Cols: cols("s.text")},
+		"Body":     {Cols: cols("s.body AS Body")},
+		"COUNT(*)": {Cols: cols("COUNT(*)")},
+		"code":     {Writable: []string{"body", "code"}},
+		"note":     {Writable: []string{"body"}, Updatable: []string{"note"}},
+		"edited":   {Writable: []string{"body"}, Stamps: []string{"edited"}},
+	} {
+		spec.Name, spec.Key, spec.DefaultSort = "s", "id", "s.id"
+		got := testutil.CapturePanic(func() { bareRepo(nil, &spec) })
+		want := "crud: s: no field of crud.stamped has the db tag " + missing
+		if got != want {
+			t.Errorf("panic = %v, want %q", got, want)
+		}
+	}
+
+	type tagless struct {
+		stamped
+		Note *string
+	}
+	bareRepo(nil, &TableSpec[tagless, int]{Name: "s", Key: "id",
+		DefaultSort: "s.id", Cols: cols("u.name AS note"),
+		Writable: []string{"body", "note"}, Stamps: []string{"logged"}})
+}
+
+// A name DefaultCols misspells, and a key Cols does not list, would be
+// missing from every row that is read, with no error to say so. Each stops
+// the program at construction instead, and is named.
+func TestNewBaseRepoChecksTheDefaultColumns(t *testing.T) {
+	for want, spec := range map[string]TableSpec[stamped, int]{
+		"DefaultCols lists bdoy, which Cols does not": {
+			Cols:        map[string]string{"id": "s.id", "body": "s.body"},
+			DefaultCols: []string{"id", "bdoy"}},
+		"Cols does not list the key id": {
+			Cols:        map[string]string{"body": "s.body"},
+			DefaultCols: []string{"body"}},
+	} {
+		spec.Name, spec.Key, spec.DefaultSort = "s", "id", "s.id"
+		got := testutil.CapturePanic(func() { bareRepo(nil, &spec) })
+		if got != "crud: s: "+want {
+			t.Errorf("panic = %v, want %q", got, want)
+		}
+	}
+}
+
+// The name of a selected column is the one after AS or the column's own,
+// out of its quotes. An expression without one stands for itself.
+func TestResultName(t *testing.T) {
+	for expr, want := range map[string]string{
+		"s.body":                     "body",
+		"s.`rank`":                   "rank",
+		"s.[user]":                   "user",
+		"u.name AS unit_name":        "unit_name",
+		"u.name\nas unit_name ":      "unit_name",
+		"u.name unit_name":           "unit_name",
+		"u.name AS [unit.name]":      "unit.name",
+		"u.name AS \"unit name\"":    "unit name",
+		"CAST(s.a AS CHAR(20)) AS a": "a",
+		"COALESCE(s.body, '')":       "COALESCE(s.body, '')",
+	} {
+		if got := resultName(expr); got != want {
+			t.Errorf("resultName(%q) = %q, want %q", expr, got, want)
+		}
+	}
 }

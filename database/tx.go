@@ -43,31 +43,22 @@ import (
 //
 // The error is fn's, or Commit's, as it came, so errors.Is still finds a
 // caller's own sentinel; only a failed BEGIN is wrapped, as "begin tx". A
-// panic in fn rolls back and is re-raised unchanged, so a recovered panic
+// panic in fn rolls back and goes on unchanged, so one recovered further up
 // does not leave the connection, and its locks, checked out for good.
 func WithTxContext(
 	ctx context.Context,
 	db *sqlx.DB,
 	opts *sql.TxOptions,
 	fn func(tx *sqlx.Tx) error,
-) (err error) {
-	// := assigns the named result here, which the deferred rollback reads.
+) error {
 	tx, err := db.BeginTxx(ctx, opts)
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
+	// Does nothing once Commit has run.
+	defer func() { _ = tx.Rollback() }()
 
-	defer func() {
-		if p := recover(); p != nil {
-			_ = tx.Rollback()
-			panic(p)
-		}
-		if err != nil {
-			_ = tx.Rollback()
-		}
-	}()
-
-	if err = fn(tx); err != nil {
+	if err := fn(tx); err != nil {
 		return err
 	}
 	return tx.Commit()

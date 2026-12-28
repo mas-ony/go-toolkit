@@ -354,24 +354,6 @@ func TestSortFieldDirection(t *testing.T) {
 	}
 }
 
-// GroupClause groups only by a column spelled exactly as the allowlist
-// spells it, and otherwise adds nothing.
-func TestGroupClause(t *testing.T) {
-	allowed := []string{"t.code", "t.unit_id"}
-	cases := map[string]string{
-		"t.code":    "\nGROUP BY t.code",
-		"t.unit_id": "\nGROUP BY t.unit_id",
-		"":          "",
-		"code":      "", // not spelled as the allowlist spells it
-		"t.secret":  "",
-	}
-	for col, want := range cases {
-		if got := GroupClause(col, allowed); got != want {
-			t.Errorf("GroupClause(%q) = %q, want %q", col, got, want)
-		}
-	}
-}
-
 // ExistsFlag wraps the subquery in the CASE that both engines accept in a
 // select list.
 func TestExistsFlag(t *testing.T) {

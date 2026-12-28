@@ -20,8 +20,8 @@
 //
 // Every helper but ID, QueryID, Key, Date and DateBound corrects or
 // ignores what it cannot use — an unknown sort column, a non-numeric
-// entry in an id list, a page size above the ceiling, a DatePtr bound in
-// the wrong shape — and the request goes on.
+// entry in an id list, a page size above the ceiling — and the request
+// goes on.
 //
 // Only a parameter that names the row to act on is worth a 400, because
 // nothing can stand in for it. A filter that cannot be parsed has an
@@ -37,8 +37,7 @@
 // DateBound, with Bounds over it, is the one filter that refuses that
 // trade. Not filtering stands in badly for the bound of a period: the
 // list that comes back covers a period nobody asked for, and a report or
-// an export built from it looks right. So a handler chooses per bound:
-// DatePtr where a wider list is harmless, DateBound where it is not.
+// an export built from it looks right.
 //
 // # Nothing here writes a response
 //
@@ -61,8 +60,8 @@
 // captured by a goroutine, cached, or queued for a retry — would otherwise
 // read whatever the next request put there.
 //
-// So Cols, Sort, StringPtr, Key, Date and DatePtr clone, and DateBound
-// and Bounds return what StringPtr cloned. IDs and IntPtr do not need
+// So Cols, Sort, StringPtr, Key and Date clone, and DateBound and
+// Bounds return what StringPtr cloned. IDs and IntPtr do not need
 // to: they return integers, which are copies already. BoolPtr returns a
 // pointer to a fresh local.
 //
@@ -74,7 +73,7 @@
 //
 // # Dates travel as text
 //
-// Date, DatePtr and DateBound hand back "2026-01-02" as a string rather
+// Date and DateBound hand back "2026-01-02" as a string rather
 // than as a time.Time, because a repository binds the value as text and
 // the engine compares it as it stands. A time.Time would carry a time of
 // day and a zone, and each driver would pick its own way to send them.
@@ -120,7 +119,7 @@
 // built by a real router, rather than a hand-made one, so the values under
 // test are the values a handler would actually receive: the defaults and
 // the ceiling, the junk-skipping in IDs, the three-way distinction in
-// BoolPtr, the shapes Date, DatePtr and DateBound accept, the 400 shape
+// BoolPtr, the shapes Date and DateBound accept, the 400 shape
 // from ID, QueryID, Date and DateBound, and the first-failure rule of
 // Bounds.
 //

@@ -150,7 +150,9 @@ func RequireOneRow(res sql.Result) error {
 // lists the key, a generated key needs K int, Patchable must leave the
 // key out, Stamps must leave out the key and every column Writable and
 // Updatable list, and PatchStamps must list only stamps, none of them
-// Patchable.
+// Patchable. It panics as well when DefaultSort is empty, when Cols
+// leaves out the key or a column of DefaultCols, and when a column of
+// Cols, Writable, Updatable or Stamps has no field in T.
 func NewBaseRepo[T any, K comparable, R any](
 	db *sqlx.DB,
 	spec *TableSpec[T, K],

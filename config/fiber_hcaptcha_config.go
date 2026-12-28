@@ -80,8 +80,8 @@ func NewHCaptchaConfig(v *viper.Viper) *HCaptchaConfig {
 // Deliberately unchecked:
 //
 //   - Whether the secret is VALID. Nothing here dials, and only hCaptcha
-//     can tell: a wrong secret fails every check, each answered 403. So
-//     does a wrong site key or path in the URL of a Cap server.
+//     can tell: a wrong secret fails every check, each answered 500 and
+//     logged. So does a wrong site key or path in the URL of a Cap server.
 //   - Whether any route mounts the check. Validate sees the section and
 //     nothing else.
 //

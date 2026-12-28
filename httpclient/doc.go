@@ -41,10 +41,9 @@
 // separately, in Options: a route prefix to trim, a header map, and a
 // logger. NewClientConfig documents why each is absent from the section.
 //
-// A base URL carrying userinfo is refused, whether it arrives in the
-// config or through WithBaseURL. Every URL built on it is quoted in full
-// by errors and by the retry log, so a credential there would reach the
-// logs on the first failure; it belongs in the token or in a header.
+// A base URL carrying userinfo is refused. Every URL built on it is quoted
+// in full by errors and by the retry log, so a credential there would reach
+// the logs on the first failure; it belongs in the token or in a header.
 //
 // # Digest logins
 //
@@ -95,11 +94,11 @@
 // # What the tests hold in place
 //
 // The unit suite already runs against a real HTTP server rather than a
-// stub transport, so it reaches the wire: base-URL normalisation,
-// rebasing with WithBaseURL, the refusal of a base carrying a credential,
-// which statuses retry and which do not, the no-retry method list, the
-// backoff schedule, the sentinels, headers and token, decoding into the
-// caller's type, query merging, and a context deadline.
+// stub transport, so it reaches the wire: base-URL normalisation, the
+// refusal of a base carrying a credential, which statuses retry and which
+// do not, the no-retry method list, the backoff schedule, the sentinels,
+// headers and token, decoding into the caller's type, query merging, and a
+// context deadline.
 //
 // httpclient_integration_test.go covers four things that suite does not,
 // each needing something a plain HTTP handler cannot provide:

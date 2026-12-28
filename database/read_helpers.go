@@ -110,9 +110,9 @@ func insertInto(table, cols, output, vals string) string {
 // which is what keeps the JOIN and the select list in step.
 //
 // One combination stays the caller's to avoid: a column that only a JOIN
-// supplies may also appear in the ORDER BY or GROUP BY allowlist, and a
-// request narrow enough to drop that JOIN while still sorting or grouping on
-// its column emits SQL that names an absent alias.
+// supplies may also appear in the ORDER BY allowlist, and a request narrow
+// enough to drop that JOIN while still sorting on its column emits SQL that
+// names an absent alias.
 func NeedsJoin(
 	cols []string,
 	allowed map[string]string,
@@ -348,27 +348,6 @@ func SelectClause(
 		add(expr)
 	}
 	return strings.Join(exprs, ",\n       ")
-}
-
-// GroupClause returns an "\nGROUP BY <col>" fragment, or an empty string when
-// col is empty or not in allowed. col must be spelled as the allowlist spells
-// it, qualified the same way, since the check is membership and nothing else.
-//
-// An unknown col yields no grouping rather than an error, as an unknown sort
-// column does. A request that names one therefore reads ungrouped rows.
-//
-// Two things the caller owns: col must also appear in the select list, and
-// every other selected column must be grouped or aggregated. Neither is
-// visible from here, and both engines reject a select list that breaks the
-// second — MySQL under ONLY_FULL_GROUP_BY, SQL Server always.
-//
-//	GroupClause("t.group_id", []string{"t.group_id", "t.type_id"})
-//	// "\nGROUP BY t.group_id"
-func GroupClause(col string, allowed []string) string {
-	if col != "" && slices.Contains(allowed, col) {
-		return "\nGROUP BY " + col
-	}
-	return ""
 }
 
 // SortClause builds an "\nORDER BY col1 DIR1, col2 DIR2" fragment from

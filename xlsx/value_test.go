@@ -4,7 +4,8 @@ package xlsx
 // Decimal, the strict notation of DecimalDotGrouped, both epochs and every
 // text layout in Date along with the serials no DATE column can hold and
 // the month names of both languages, the range guards in Int, the wording
-// Int and Decimal share for a refusal, the byte-measured cap in StrMax, the
+// Int and Decimal share for a refusal, how much of a cell an error quotes
+// and how long a number may be, the byte-measured cap in StrMax, the
 // emptiness rules in Str and Trim, the escapes Unescape decodes, and a
 // date that keeps its day through datetime's Value.
 
@@ -93,6 +94,19 @@ func TestDecimal(t *testing.T) {
 		}
 		if got.String() != c.want {
 			t.Errorf("Decimal(%q) = %s, want %s", c.in, got.String(), c.want)
+		}
+	}
+}
+
+// A whole number comes back as it was written, whichever digits it has and
+// wherever they stand. The cases above are few, and a digit they lack could
+// be cut off in every amount without one of them failing.
+func TestDecimalReadsEveryDigit(t *testing.T) {
+	for n := range 20_000 {
+		in := strconv.Itoa(n)
+		got, err := Decimal(in)
+		if err != nil || got == nil || got.String() != in {
+			t.Fatalf("Decimal(%q) = %v, %v", in, got, err)
 		}
 	}
 }
@@ -263,7 +277,8 @@ func TestDateAcceptsTheLastRepresentableDay(t *testing.T) {
 }
 
 // Int accepts a whole number, and a float with no fractional part; a
-// fraction is an error, never a truncation.
+// fraction is an error, never a truncation, and so is a dot that groups
+// thousands, never a number a thousand times too small.
 func TestInt(t *testing.T) {
 	if p, err := Int(""); err != nil || p != nil {
 		t.Errorf("Int(\"\") = %v, %v; want nil, nil", p, err)
@@ -280,6 +295,20 @@ func TestInt(t *testing.T) {
 		t.Error(
 			"Int(\"6.5\"): a fraction must be an error, never a silent " +
 				"truncation")
+	}
+	for _, in := range []string{"1.000", "-12.000", "1.234", "1.000.000"} {
+		if p, err := Int(in); err == nil {
+			t.Errorf("Int(%q) = %d, want it refused", in, *p)
+		}
+	}
+	// A program may write a numeric cell in scientific notation. The three
+	// characters after the dot of "1.5E7" group no thousands.
+	for in, want := range map[string]int{
+		"1E3": 1000, "1.5E7": 15_000_000, "-1.2e3": -1200,
+	} {
+		if p, err := Int(in); err != nil || p == nil || *p != want {
+			t.Errorf("Int(%q) = %v, %v; want %d", in, p, err, want)
+		}
 	}
 }
 
@@ -348,6 +377,73 @@ func TestNumberRefusalsShareTheirWording(t *testing.T) {
 		if err == nil || err.Error() != c.want {
 			t.Errorf("%s(%q) = %v, want %q", c.reader, c.in, err, c.want)
 		}
+	}
+}
+
+// An error quotes the first hundred characters of a cell and no more,
+// whichever reader it comes from.
+func TestErrorsQuoteTheStartOfALongCell(t *testing.T) {
+	quotes := func(reader, start string, err error) {
+		t.Helper()
+		want := strconv.Quote(start) + " is "
+		if err == nil || !strings.HasPrefix(err.Error(), want) {
+			t.Errorf("%s: %v, want an error that begins %s", reader, err,
+				want)
+		}
+	}
+	text, digits := strings.Repeat("é", 1000), strings.Repeat("7", 1000)
+
+	_, err := Int(text)
+	quotes("Int of text", text[:200], err) // two bytes a character
+	_, err = Int(digits)
+	quotes("Int of digits", digits[:100], err)
+	_, err = Int("1." + digits)
+	quotes("Int of a fraction", "1."+digits[:98], err)
+	_, err = Decimal(text)
+	quotes("Decimal of text", text[:200], err)
+	_, err = Decimal(digits)
+	quotes("Decimal of digits", digits[:100], err)
+	_, err = DecimalDotGrouped(text)
+	quotes("DecimalDotGrouped", text[:200], err)
+	_, err = Code(text)
+	quotes("Code", text[:200], err)
+	_, err = Date(text, false)
+	quotes("Date of text", text[:200], err)
+	_, err = Date(digits, false)
+	quotes("Date of digits", digits[:100], err)
+}
+
+// A number of maxNumberLen characters is read and a longer one refused, in
+// each notation and behind a prefix, and refusing a million digits is quick.
+func TestDecimalRefusesANumberTooLongForAnyColumn(t *testing.T) {
+	longest := strings.Repeat("7", maxNumberLen)
+	decimal, err := Decimal("Rp " + longest)
+	if err != nil || decimal.String() != longest {
+		t.Errorf("Decimal of the longest number = %v, %v", decimal, err)
+	}
+	grouped, err := DecimalDotGrouped(longest)
+	if err != nil || grouped.String() != longest {
+		t.Errorf("DecimalDotGrouped of it = %v, %v", grouped, err)
+	}
+
+	start := time.Now()
+	million := strings.Repeat("7", 1<<20)
+	for _, long := range []string{
+		longest + "7", "Rp " + longest + "7", million, million + "E1",
+		"Rp " + million,
+	} {
+		_, err := Decimal(long)
+		if err == nil || !strings.HasSuffix(err.Error(), "out of range") {
+			t.Errorf("Decimal of %d characters: %v", len(long), err)
+		}
+	}
+	for _, long := range []string{longest + "7", million} {
+		if _, err := DecimalDotGrouped(long); err == nil {
+			t.Errorf("DecimalDotGrouped read %d characters", len(long))
+		}
+	}
+	if took := time.Since(start); took > time.Second/2 {
+		t.Errorf("refusing the long ones took %v", took)
 	}
 }
 

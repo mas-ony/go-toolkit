@@ -1,8 +1,14 @@
 package crud
 
 import (
+	"maps"
+	"reflect"
+	"regexp"
 	"slices"
+	"strings"
 
+	"github.com/jmoiron/sqlx"
+	"github.com/jmoiron/sqlx/reflectx"
 	"github.com/mas-ony/go-toolkit/database"
 )
 
@@ -38,9 +44,11 @@ type TableSpec[T any, K comparable] struct {
 
 	// Cols maps caller-facing column names to the SQL expressions
 	// emitted in the SELECT list. A name that is not a key here never
-	// reaches SQL.
+	// reaches SQL. The name an expression comes back under, the one after
+	// AS or else the column's own, is the db tag of the field it fills.
 	Cols map[string]string
-	// DefaultCols is the SELECT list used when the caller names none.
+	// DefaultCols is the SELECT list used when the caller names none,
+	// each a name in Cols.
 	DefaultCols []string
 
 	// Writable is the ordered column list written by Create and Update.
@@ -93,6 +101,10 @@ type TableSpec[T any, K comparable] struct {
 	DefaultSort string
 }
 
+// lastName matches the name an SQL expression ends in, quoted or not.
+var lastName = regexp.MustCompile(
+	"(`[^`]+`|\\[[^\\]]+\\]|\"[^\"]+\"|'[^']+'|[^\\s.()`\\[\\]\"']+)\\s*$")
+
 // column returns name as a statement writes it: bare when it parses bare
 // on both engines, and quoted in the selected grammar otherwise, so a
 // column named after a reserved word, user in T-SQL or rank in MySQL,
@@ -129,16 +141,34 @@ func values(names, stamps []string) []string {
 	return out
 }
 
+// resultName returns the name the server returns expr, an entry of
+// TableSpec.Cols, under: the one after AS or, without an AS, the column's
+// own. An expression that ends in no name, such as COUNT(*), is returned
+// as written, which is how MySQL names it; SQL Server gives it none.
+func resultName(expr string) string {
+	if m := lastName.FindStringSubmatch(expr); m != nil {
+		return strings.Trim(m[1], "`[]\"'")
+	}
+	return expr
+}
+
 // check panics unless the key and the written columns are described
 // consistently: KeyOf is set exactly when Writable lists the key, a
 // generated key is an int, Patchable leaves the key out, since Patch
 // binds the key under its column name beside the patched columns,
 // Stamps names neither the key nor a column Writable or Updatable lists,
 // which a statement would then write twice, and PatchStamps names only
-// stamps, none of them Patchable, for the same reason, and DefaultSort
-// is set, since every list read orders by it. A mismatch is a
+// stamps, none of them Patchable, for the same reason, DefaultSort is
+// set, since every list read orders by it, and Cols, when the spec has
+// it, lists the key and all of DefaultCols, since a SELECT leaves out a
+// name it does not find there and reports nothing. A mismatch is a
 // wiring mistake, so it stops the program when the repository is
 // constructed rather than failing its first write.
+//
+// It panics as well when a column of Cols, Writable, Updatable or Stamps
+// has no field in T, looked up as sqlx does it. sqlx itself reports one
+// only when a request first runs the statement. A field without a column
+// is no mistake: an extra expression of BeginJoined may fill it.
 //
 // Every panic names the table the same way, through fail, so a mistake
 // is reported as "crud: <Name>: <what is wrong>" whichever rule it broke.
@@ -171,5 +201,28 @@ func (s *TableSpec[T, K]) check() {
 	}
 	if s.DefaultSort == "" {
 		fail("DefaultSort is empty, so a list read sends a bare ORDER BY")
+	}
+	for _, c := range s.DefaultCols {
+		if s.Cols[c] == "" {
+			fail("DefaultCols lists " + c + ", which Cols does not")
+		}
+	}
+	if len(s.Cols) > 0 && s.Cols[s.Key] == "" {
+		fail("Cols does not list the key " + s.Key)
+	}
+
+	t := reflect.TypeFor[T]()
+	if t.Kind() != reflect.Struct {
+		return
+	}
+	fields := reflectx.NewMapperFunc("db", sqlx.NameMapper).TypeMap(t).Names
+	cols := slices.Concat(s.Writable, s.Updatable, s.Stamps)
+	for _, name := range slices.Sorted(maps.Keys(s.Cols)) {
+		cols = append(cols, resultName(s.Cols[name]))
+	}
+	for _, c := range cols {
+		if fields[c] == nil {
+			fail("no field of " + t.String() + " has the db tag " + c)
+		}
 	}
 }

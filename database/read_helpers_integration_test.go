@@ -22,12 +22,6 @@ type readRow struct {
 	HasChild *bool  `db:"has_child"`
 }
 
-// codeCount is one group of the GroupClause fixture.
-type codeCount struct {
-	Code  string `db:"code"`
-	Total int    `db:"total"`
-}
-
 // The fixture in the shape the unit tests use: short names mapped to the SQL
 // each one emits, here for a table aliased t.
 var (
@@ -183,29 +177,6 @@ func TestIntegrationExistsFlagAndAsText(t *testing.T) {
 		}
 		if rows[0].HasChild == nil || !*rows[0].HasChild {
 			t.Errorf("has_child = %v, want true", rows[0].HasChild)
-		}
-	})
-}
-
-// GroupClause groups, and SortClause orders the groups, on both engines.
-func TestIntegrationGroupClause(t *testing.T) {
-	forEachEngine(t, func(t *testing.T, db *sqlx.DB) {
-		ctx := context.Background()
-		parent, _ := readFixture(t, db)
-		query := "SELECT t.code, COUNT(*) AS total" +
-			"\nFROM " + parent + " t" +
-			GroupClause("t.code", []string{"t.code"}) +
-			SortClause([]SortField{{Col: "t.code", Dir: "asc"}},
-				itSortCols, "t.code")
-
-		var got []codeCount
-		if err := SelectList(ctx, db, query, map[string]any{},
-			&got); err != nil {
-			t.Fatalf("%v\n%s", err, query)
-		}
-		want := []codeCount{{"alpha", 2}, {"beta", 1}}
-		if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
-			t.Errorf("groups = %+v, want %+v", got, want)
 		}
 	})
 }

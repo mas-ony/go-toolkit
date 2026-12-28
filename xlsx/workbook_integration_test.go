@@ -85,11 +85,11 @@ func fillProduct(t *testing.T, f *excelize.File) {
 // The same serial number means two different dates depending on a property
 // buried in the workbook, and both readings are plausible. Open asks the
 // file rather than the operator, and this is what holds that wiring
-// together: uses1904 reaching Date1904, and Date1904 reaching Date.
+// together: the property reaching Date1904, and Date1904 reaching Date.
 //
 // Serial 35000 is 1995-10-28 under the 1900 epoch and 1999-10-29 under
 // 1904 — four years and a day apart, which is the shift the comment on
-// uses1904 describes and the one nothing downstream could ever spot.
+// Date1904 describes and the one nothing downstream could ever spot.
 //
 // Both dates are derived from the epochs themselves rather than from this
 // package: the 1900 system counts from 1899-12-30 and the 1904 system from

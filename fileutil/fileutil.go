@@ -1,7 +1,6 @@
 package fileutil
 
 import (
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -220,25 +219,15 @@ var (
 //
 // Deliberately absent: .txt and .csv. Go's sniffer has no signature for
 // either one and reports both as plain text, so registering them takes more
-// thought than registering a format with magic bytes, and there are two ways
-// to do it that differ in how much they give away.
+// thought than registering a format with magic bytes.
 //
-// The narrow one treats plain text as a CONTAINER, which is the same shape as
-// a .docx inside a zip: the sniff is not contradicting the name, it is one
-// layer too shallow to confirm it, and only the extension can say which text
-// format it holds.
-//
-//	fileutil.RegisterExt(".csv", "text/csv")
-//	fileutil.RegisterContainer("text/csv", "text/plain; charset=utf-8")
-//
-// Both lines are needed. The first alone leaves a genuine CSV sniffing as
-// text/plain, which is recognised and not accepted, so it collapses to
+// Registering .csv as text/csv leaves a genuine CSV sniffing as text/plain,
+// which is recognised and not accepted, so it collapses to
 // application/octet-stream and the registration achieves nothing beyond
-// letting the name through HasAllowedExt. With the second, a real CSV is
-// recorded as text/csv, HTML named .csv still collapses to generic, and no
-// OTHER extension gains anything.
+// letting the name through HasAllowedExt. A service that has to record
+// text/csv needs an entry for it in containerSniffs, above, like .rtf's.
 //
-// The wide one registers the sniffed type itself:
+// Registering the sniffed type itself gives away more:
 //
 //	fileutil.RegisterExt(".txt", "text/plain; charset=utf-8")
 //
@@ -246,11 +235,11 @@ var (
 // an accepted sniff, so from that point on any file whose bytes are plain
 // text is recorded as text/plain whatever it is called, including a .pdf.
 // That is honest for a caller that genuinely accepts text files and a silent
-// loosening for one that does not, which is why neither is done here.
+// loosening for one that does not, which is why it is not done here.
 //
-// .rtf is present, and it is the one entry here that needs the narrow
-// treatment: RTF is ASCII text, so it sniffs as plain text like a CSV does.
-// Its containerSniffs entry, above, is what completes its registration.
+// .rtf is present, and it is the one text format here: RTF is ASCII text, so
+// it sniffs as plain text like a CSV does. Its containerSniffs entry, above,
+// is what completes its registration.
 var OfficeExts = map[string]string{
 	".doc":  "application/msword",
 	".docx": docxType,
@@ -272,23 +261,6 @@ func deriveAllowed(types map[string]string) map[string]struct{} {
 		m[ct] = struct{}{}
 	}
 	return m
-}
-
-// stripDataURLPrefix removes a leading data-URL header, and only a data-URL
-// header. Anything else is returned untouched so a malformed payload fails at
-// the decoder with its own error rather than being quietly cut in half.
-func stripDataURLPrefix(payload string) string {
-	comma := strings.Index(payload, ",")
-	if comma == -1 {
-		return payload
-	}
-	head := strlist.Normalise(payload[:comma])
-	if strings.HasPrefix(head, "data:") ||
-		strings.HasSuffix(head, ";base64") ||
-		head == "base64" {
-		return payload[comma+1:]
-	}
-	return payload
 }
 
 // reserveUnique claims a free filename inside dir by creating it exclusively,
@@ -681,86 +653,6 @@ func AllowedExts() []string {
 	return exts
 }
 
-// DecodeBase64File decodes a base64-encoded file payload and returns the raw
-// bytes. It is for JSON APIs that carry the file inline; multipart uploads
-// arrive as bytes already and go straight to Write.
-//
-// Accepted inputs:
-//
-//	SGVsbG8gV29ybGQ=                              plain, padded
-//	SGVsbG8gV29ybGQ                               plain, unpadded
-//	data:application/pdf;base64,SGVsbG8gV29ybGQ=  data URL
-//	SGVsbG8g\nV29ybGQ=                            line-wrapped
-//
-// The tolerance is not gold-plating. A browser FileReader produces a data
-// URL; some clients hand back the value with the prefix already stripped;
-// several languages' encoders omit padding or wrap at 76 columns per MIME;
-// and base64.StdEncoding.DecodeString rejects the last two outright. Doing
-// this once here is what stops each caller from normalising by hand,
-// differently.
-//
-// The data-URL prefix is only stripped when the text before the first comma
-// actually looks like one: a bare "data:" scheme or a ";base64" suffix.
-// Cutting at the first comma unconditionally would be harmless for valid
-// base64, whose alphabet has no comma, and would silently truncate anything
-// else, turning a malformed payload into a confusing decode error instead of
-// an honest one.
-//
-// The URL-safe alphabet is detected by the presence of '-' or '_', neither of
-// which is legal in the standard alphabet, so no valid standard payload is
-// misread.
-//
-// # Size
-//
-// The encoded length is checked against MaxFileBytes BEFORE decoding. Four
-// base64 characters are three bytes, so the decoded size is known within a
-// byte or two from the string alone, and a 400 MiB payload that would be
-// rejected after decoding is a 400 MiB allocation the process never needed to
-// make. The decoded length is then checked again, because the pre-check is an
-// estimate.
-func DecodeBase64File(payload string) ([]byte, error) {
-	payload = stripDataURLPrefix(payload)
-	payload = strings.Map(func(r rune) rune {
-		switch r {
-		case ' ', '\t', '\r', '\n':
-			return -1
-		}
-		return r
-	}, payload)
-
-	if payload == "" {
-		return nil, errors.New("decoding base64 file: payload is empty")
-	}
-
-	if approx := len(payload) / 4 * 3; TooLarge(approx) {
-		return nil, fmt.Errorf(
-			"decoding base64 file: payload encodes about %d bytes, over "+
-				"the %s limit",
-			approx,
-			MaxFileLabel())
-	}
-
-	enc := base64.StdEncoding
-	if strings.ContainsAny(payload, "-_") {
-		enc = base64.URLEncoding
-	}
-	if len(payload)%4 != 0 {
-		enc = enc.WithPadding(base64.NoPadding)
-	}
-
-	decoded, err := enc.DecodeString(payload)
-	if err != nil {
-		return nil, fmt.Errorf("decoding base64 file: %w", err)
-	}
-	if TooLarge(len(decoded)) {
-		return nil, fmt.Errorf(
-			"decoding base64 file: %d bytes, over the %s limit",
-			len(decoded),
-			MaxFileLabel())
-	}
-	return decoded, nil
-}
-
 // DetectContentType determines the MIME type of a file from its content,
 // falling back to its extension.
 //
@@ -903,29 +795,6 @@ func DetectContentType(name string, data []byte) string {
 	return generic
 }
 
-// RegisterContainer declares that files of contentType legitimately sniff as
-// the coarser sniffedAs, so DetectContentType may refine the sniff using the
-// extension instead of collapsing it to application/octet-stream.
-//
-// Use it only for container formats: an archive or a text encoding holding a
-// known payload. It is not a way to make a mismatched file report whatever
-// its name claims.
-//
-// Both values are trimmed, and a pair with either one empty is skipped, as
-// RegisterExts does with its own. They are compared exactly, against the
-// type registered for an extension and against the sniff, so a stray space
-// would make the declaration match nothing, and nothing would say so.
-func RegisterContainer(contentType, sniffedAs string) {
-	contentType = strings.TrimSpace(contentType)
-	sniffedAs = strings.TrimSpace(sniffedAs)
-	if contentType == "" || sniffedAs == "" {
-		return
-	}
-	extMu.Lock()
-	defer extMu.Unlock()
-	containerSniffs[contentType] = sniffedAs
-}
-
 // RegisterExts adds extensions to the accepted set, overwriting any that are
 // already present. A leading dot is optional and the extension is lowercased,
 // so ".PDF", "pdf" and ".pdf" all name the same entry.
@@ -983,16 +852,6 @@ func RegisterExt(ext, contentType string) {
 // errors.Is(err, fs.ErrNotExist).
 func Stat(uploadDir string, id int, name string) (os.FileInfo, error) {
 	return os.Stat(Path(uploadDir, id, name))
-}
-
-// Read returns the bytes of a stored file. The error from os.ReadFile is
-// returned unwrapped so callers can test it with
-// errors.Is(err, fs.ErrNotExist) to distinguish "the row says there is a file
-// but there is not" from a genuine I/O failure.
-//
-// Use Stat instead when only existence matters; see the note there.
-func Read(uploadDir string, id int, name string) ([]byte, error) {
-	return os.ReadFile(Path(uploadDir, id, name))
 }
 
 // Write stores data under one record and returns the filename actually used
@@ -1134,10 +993,8 @@ func Write(
 //
 // The source is read whole into memory rather than streamed, and MaxFileBytes
 // is not consulted: whatever is stored under srcName is copied, including a
-// file larger than the current cap. That is a deliberate difference from
-// DecodeBase64File, which checks the size precisely to avoid the allocation;
-// here the bytes are already stored, and refusing to copy a file still being
-// served would be the stranger outcome.
+// file larger than the current cap. The bytes are already stored, and
+// refusing to copy a file still being served would be the stranger outcome.
 //
 // srcName carries no fallback guard, which Remove does have. An empty or
 // otherwise unusable srcName resolves through Path to FallbackName, so a

@@ -13,6 +13,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -244,10 +245,9 @@ func (t *fakeTx) Rollback() error {
 // TestWithTxContextCommitsOnSuccess covers the happy path, including the
 // negative half: Rollback must not be called at all when Commit succeeds.
 //
-// A conditional rollback that fired unconditionally would still return the
-// right error to callers — the second Rollback is a harmless ErrTxDone — so
-// the call count is the only thing that distinguishes correct from merely
-// working.
+// The deferred Rollback runs here too, and is a harmless ErrTxDone that the
+// caller never sees, so the call count is the only thing that shows it ended
+// in database/sql.
 func TestWithTxContextCommitsOnSuccess(t *testing.T) {
 	t.Parallel()
 
@@ -359,18 +359,18 @@ func TestWithTxContextReturnsCommitError(t *testing.T) {
 	assertConnectionsReturned(t, db)
 }
 
-// TestWithTxContextRollsBackAndRepanics is the guard that keeps a panicking
+// TestWithTxContextRollsBackOnPanic is the guard that keeps a panicking
 // handler from leaking a connection.
 //
 // Both halves matter. The rollback returns the checked-out connection to the
 // pool, without which repeated panics exhaust MaxOpenConns and the service
-// stops serving healthy requests too. The re-panic keeps the failure visible:
-// a transaction helper that swallowed a panic would convert a crash into a
-// silently missing write.
+// stops serving healthy requests too. The panic going on keeps the failure
+// visible: a transaction helper that swallowed one would convert a crash into
+// a silently missing write.
 //
 // The panic value is compared by identity so that a helper "improving" it into
 // a wrapped error fails here.
-func TestWithTxContextRollsBackAndRepanics(t *testing.T) {
+func TestWithTxContextRollsBackOnPanic(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -433,8 +433,8 @@ func TestWithTxContextHandlesRuntimePanics(t *testing.T) {
 	assertConnectionsReturned(t, db)
 }
 
-// TestRollbackErrorsAreDiscardedNotReturned covers the two `_ = tx.Rollback()`
-// lines, which the doc comment justifies twice and which nothing observed.
+// TestRollbackErrorsAreDiscardedNotReturned covers the error the deferred
+// Rollback drops.
 //
 // The rule is that the ORIGINAL failure is the actionable one. A rollback that
 // also fails is a symptom of the same broken connection, and returning it
@@ -497,53 +497,28 @@ func TestRollbackErrorsAreDiscardedNotReturned(t *testing.T) {
 	})
 }
 
-// TestNamedReturnRoutesEveryPathThroughOneRollback is the assertion behind the
-// long comment on the `tx, err := db.BeginTxx(...)` line.
-//
-// If that `:=` ever shadows the named return — by being moved inside a nested
-// block — the deferred guard reads an err that stays nil forever and NO
-// failure path rolls back. The compiler says nothing. This table is what says
-// something: every non-panic failure mode must produce exactly one rollback.
-func TestNamedReturnRoutesEveryPathThroughOneRollback(t *testing.T) {
+// TestWithTxContextRollsBackWhenFnEndsItsGoroutine covers the one way out of
+// fn that is neither a return nor a panic: runtime.Goexit, which t.FailNow
+// calls. recover reports nothing there, so a rollback that depended on it
+// would leave the connection checked out.
+func TestWithTxContextRollsBackWhenFnEndsItsGoroutine(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name      string
-		commitErr error
-		fnErr     error
-		rollbacks int
-	}{
-		{"fn error", nil, errors.New("fn"), 1},
+	f := newFakeDB()
+	db := f.open(t)
 
-		// Tx already done; see TestWithTxContextReturnsCommitError.
-		{"commit error", errors.New("commit"), nil, 0},
-
-		{"success", nil, nil, 0},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			f := newFakeDB()
-			f.commitErr = tc.commitErr
-			db := f.open(t)
-
-			err := WithTxContext(t.Context(), db, nil,
-				func(*sqlx.Tx) error { return tc.fnErr })
-			wantErr := tc.fnErr != nil || tc.commitErr != nil
-			if (err != nil) != wantErr {
-				t.Fatalf("error: got %v, want error=%t", err, wantErr)
-			}
-			if got := f.snapshot().rollbacks; got != tc.rollbacks {
-				t.Errorf(
-					"driver rollbacks: got %d, want %d",
-					got,
-					tc.rollbacks)
-			}
-			assertConnectionsReturned(t, db)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		_ = WithTxContext(t.Context(), db, nil, func(*sqlx.Tx) error {
+			runtime.Goexit()
+			return nil
 		})
-	}
+	}()
+	<-ended
+
+	f.assert(t, counts{begins: 1, commits: 0, rollbacks: 1})
+	assertConnectionsReturned(t, db)
 }
 
 // TestWithTxContextNilOptionsKeepTheDefaults checks that nil opts reach the

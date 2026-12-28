@@ -34,6 +34,11 @@ const intBound = -float64(math.MinInt)
 // setting.
 const maxExponent = 65
 
+// maxNumberLen is the most characters a number is parsed from, several
+// times what the 65 digits of the widest DECIMAL take. A million digits
+// take a second to parse, and any number of cells can show the same ones.
+const maxNumberLen = 200
+
 // maxSerial is the first serial number past 9999-12-31 under the 1900
 // epoch, the later of the two epochs to reach that day. No serial at or
 // beyond it is a date a DATE column holds, whichever epoch a workbook
@@ -130,7 +135,7 @@ var ooxmlEscape = regexp.MustCompile(`_x[0-9A-Fa-f]{4}_`)
 func inThrees(s string, sep rune) bool {
 	parts := strings.Split(s, string(sep))
 	for _, p := range parts[1:] {
-		if len(p) != 3 {
+		if len(p) != 3 || strings.Trim(p, "0123456789") != "" {
 			return false
 		}
 	}
@@ -148,15 +153,17 @@ func isGrouping(s string, sep rune) bool {
 
 // notANumber is the error for a cell that holds no number the reader can
 // take. cell is the text as it was typed, since the message is there to
-// send somebody to it; see Decimal.
+// send somebody to it; see Decimal. Like every error here it quotes the
+// first hundred characters: one long text can stand in every row of a
+// sheet, and an import keeps the errors of them all.
 func notANumber(cell string) error {
-	return fmt.Errorf("%q is not a number", cell)
+	return fmt.Errorf("%.100q is not a number", cell)
 }
 
 // outOfRange is the error for a cell whose number is too large or too
 // small for what it is read into. cell is quoted as notANumber quotes it.
 func outOfRange(cell string) error {
-	return fmt.Errorf("%q is out of range", cell)
+	return fmt.Errorf("%.100q is out of range", cell)
 }
 
 // indonesianMonths builds bulan: every full name datetime.MonthName
@@ -329,7 +336,8 @@ func StrMax(s string, limit int, field string) (*string, error) {
 // cell holding something other than what the column is for. Under Decimal's
 // rules "1.234" would be read as a fraction and rejected as non-whole, and
 // "1.234.567" would be quietly accepted as a million; refusing both, loudly,
-// is the outcome that gets the cell looked at.
+// is the outcome that gets the cell looked at. "1.000" is refused with them:
+// it would parse as 1, and whoever typed it meant a thousand.
 func Int(s string) (*int, error) {
 	s = Trim(s)
 	if s == "" {
@@ -382,8 +390,8 @@ func Int(s string) (*int, error) {
 	}
 
 	n = int(f)
-	if float64(n) != f {
-		return nil, fmt.Errorf("%q is not a whole number", s)
+	if float64(n) != f || inThrees(s, '.') {
+		return nil, fmt.Errorf("%.100q is not a whole number", s)
 	}
 	return &n, nil
 }
@@ -444,6 +452,11 @@ func Decimal(s string) (*decimal.Decimal, error) {
 	}
 	orig := s
 	s = minusSigns.Replace(s)
+	// Too long a number is refused before a pattern reads all of it.
+	if len(s) > maxNumberLen &&
+		strings.Trim(s[:maxNumberLen], "+-.,0123456789eE") == "" {
+		return nil, outOfRange(orig)
+	}
 	if scientific.MatchString(s) {
 		d, err := decimal.NewFromString(s)
 		if err != nil || d.Exponent() < -maxExponent ||
@@ -556,6 +569,9 @@ func Decimal(s string) (*decimal.Decimal, error) {
 		}
 	}
 
+	if len(s) > maxNumberLen {
+		return nil, outOfRange(orig)
+	}
 	d, err := decimal.NewFromString(s)
 	if err != nil {
 		return nil, notANumber(orig)
@@ -588,9 +604,9 @@ func DecimalDotGrouped(s string) (*decimal.Decimal, error) {
 	if s == "" {
 		return nil, nil
 	}
-	if !dotGrouped.MatchString(s) {
+	if len(s) > maxNumberLen || !dotGrouped.MatchString(s) {
 		return nil, fmt.Errorf(
-			"%q is not a number written as 1.234.567,89", s)
+			"%.100q is not a number written as 1.234.567,89", s)
 	}
 	plain := strings.ReplaceAll(s, ".", "")
 	d, err := decimal.NewFromString(strings.Replace(plain, ",", ".", 1))
@@ -615,7 +631,7 @@ func Code(s string) (*int, error) {
 	}
 	if strings.Trim(digits, "0123456789") != "" ||
 		len(digits) > MaxCodeDigits {
-		return nil, fmt.Errorf("%q is not a dotted code of at most "+
+		return nil, fmt.Errorf("%.100q is not a dotted code of at most "+
 			"%d digits", s, MaxCodeDigits)
 	}
 	code, err := strconv.Atoi(digits)
@@ -659,8 +675,8 @@ func Day(t time.Time) *datetime.Datetime {
 // date1904 selects the workbook's epoch. It is false for essentially every
 // file produced on Windows; a workbook authored in classic Mac Excel uses
 // 1904, and reading it with the wrong epoch shifts every date by four years
-// and a day. Ask the file rather than the operator where you can — excelize
-// exposes it through GetWorkbookProps.
+// and a day. Ask the file rather than the operator where you can, through
+// File.Date1904.
 //
 // A caller passing a value that might be a bare year should check for that
 // FIRST. "2019" parses cleanly as a serial and lands on 11 July 1905, which is
@@ -716,18 +732,18 @@ func Date(s string, date1904 bool) (*datetime.Datetime, error) {
 		// date no column holds is rejected with a message naming neither
 		// the column nor the cell.
 		if math.IsNaN(serial) || serial <= 0 || serial >= maxSerial {
-			return nil, fmt.Errorf("%q is not a valid Excel date", s)
+			return nil, fmt.Errorf("%.100q is not a valid Excel date", s)
 		}
 		t, err := excelize.ExcelDateToTime(serial, date1904)
 		if err != nil {
-			return nil, fmt.Errorf("%q is not a valid Excel date: %w", s, err)
+			return nil, fmt.Errorf("%.100q is not a valid Excel date: %w", s, err)
 		}
 		// Below maxSerial nothing overflows, and the year is all that is
 		// left to settle: the 1904 epoch reaches the end of 9999 1462
 		// serials sooner, and a time of day within half a second of
 		// midnight is rounded up into the day after.
 		if t.Year() > 9999 {
-			return nil, fmt.Errorf("%q is not a valid Excel date", s)
+			return nil, fmt.Errorf("%.100q is not a valid Excel date", s)
 		}
 		return Day(t), nil
 	}
@@ -738,5 +754,5 @@ func Date(s string, date1904 bool) (*datetime.Datetime, error) {
 			return Day(t), nil
 		}
 	}
-	return nil, fmt.Errorf("%q is not a recognised date", s)
+	return nil, fmt.Errorf("%.100q is not a recognised date", s)
 }

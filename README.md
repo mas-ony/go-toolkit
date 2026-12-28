@@ -138,8 +138,10 @@ Seven of the Fiber sections — Fiber, Limiter, Listen, Recover, RequestID,
 Session and Zerolog — embed the framework's or the middleware's own config
 type, so each drops straight into the call that takes it:
 `fiber.New(*cfg.Fiber.Config)`, `limiter.New(*cfg.Limiter.Config)`. Auth,
-JWT, Client, HCaptcha and Otel are plain structs, and Otel's `Options` turns
-it into what its middleware takes: `fiberotel.New(cfg.Otel.Options()...)`.
+JWT, Client, HCaptcha and Otel are plain structs. The service hands Otel's
+one setting to the tracing middleware itself, as below, so a service that
+does not trace does not build OpenTelemetry in.
+
 Two carry a method for a value only the application holds — build the
 access logger from `cfg.Zerolog.WithLogger(log)` and the recover
 middleware from `cfg.Recover.WithStackTraceHandler(h)`, with `h` from
@@ -164,7 +166,8 @@ routes it guards instead, through `server.HCaptcha`.
 ```go
 field := cfg.Zerolog.RequestIDField()
 
-app.Use(fiberotel.New(cfg.Otel.Options()...))
+app.Use(fiberotel.New(fiberotel.WithPublicEndpointFn(
+    func(fiber.Ctx) bool { return cfg.Otel.PublicEndpoint })))
 app.Use(fiberzerolog.New(cfg.Zerolog.WithLogger(log)))
 app.Use(requestid.New(*cfg.RequestID.Config))
 app.Use(fiberrecover.New(cfg.Recover.WithStackTraceHandler(
@@ -439,10 +442,10 @@ above.
 
 ### Clause builders and allowlists
 
-Client input never reaches the query text directly. `SelectClause`,
-`SortClause` and `GroupClause` each take an allowlist, and a column not
-in it is dropped rather than rejected — an unknown sort column yields the
-fallback order, not a 400.
+Client input never reaches the query text directly. `SelectClause` and
+`SortClause` each take an allowlist, and a column not in it is dropped
+rather than rejected — an unknown sort column yields the fallback order,
+not a 400.
 
 ```go
 allowed := map[string]string{
@@ -476,9 +479,9 @@ err = database.SelectList(ctx, db, q, args, &rows)
 which is why `id` sits in the allowlist. Count before sorting and paging:
 `CountQuery` wraps the query as a derived table, which SQL Server will
 not accept with an `ORDER BY` inside, and a count over one page counts
-only that page. The tail fragments — `GroupClause`, `SortClause` and
-`PageClause` — each carry their own leading newline and keyword, so they
-concatenate in order without any spacing logic at the call site.
+only that page. The tail fragments, `SortClause` and `PageClause`, each
+carry their own leading newline and keyword, so they concatenate in order
+without any spacing logic at the call site.
 `GetOne` returns `(found bool, err error)` rather than making the caller
 match on `sql.ErrNoRows`.
 
@@ -580,6 +583,12 @@ is tested with no driver: `Query.SQL` and `Query.Args` return the text
 and the values its filters built, and a repository over a nil
 `*sqlx.DB` builds them as any other does.
 
+`NewBaseRepo` panics on a `TableSpec` that contradicts itself or names a
+column the model has no field for, so a misspelled column stops the
+program at startup instead of failing the first request that reads or
+writes it. A test finds one without a database, by calling the
+constructor with a nil `*sqlx.DB`.
+
 `BeginJoined` adds joins and extra SELECT expressions written in code,
 such as a flag `database.ExistsFlag` renders, and `AndIn` binds a list
 through `database.InList`. A column the client may leave for the server
@@ -619,8 +628,7 @@ cols := request.Cols(c)                 // ?cols=code,name
 sort := request.Sort(c)                 // ?sort=t.code:desc,t.id
 name := request.StringPtr(c, "name")    // nil when absent or empty
 year := request.IntPtr(c, "year")       // nil unless a positive int
-from := request.DatePtr(c, "from")      // nil unless a 2026-01-02 date
-to, err := request.DateBound(c, "to")   // as DatePtr, 400 when malformed
+to, err := request.DateBound(c, "to")   // ?to=2026-01-02, nil when absent
 paid := request.BoolPtr(c, "paid")      // nil unless true/false/yes/no/1/0
 ```
 
@@ -629,12 +637,11 @@ fail, each with a `*fiber.Error` carrying 400 that the caller returns
 unchanged; `Bounds` reads several `DateBound`s and keeps the first
 failure, for a filter that checks once. The rest
 correct bad input rather than reject it: a junk id is skipped, an
-unknown column is dropped by the repository's allowlist, a date bound in
-any other shape is no bound at all, and a `limit` outside `1..MaxLimit`
-becomes `DefaultLimit` — not the ceiling, so a client that asked for too
-much notices.
+unknown column is dropped by the repository's allowlist, and a `limit`
+outside `1..MaxLimit` becomes `DefaultLimit` — not the ceiling, so a client
+that asked for too much notices.
 
-`Date` and `DatePtr` return the date as text in `time.DateOnly`'s layout,
+`Date` and `DateBound` return the date as text in `time.DateOnly`'s layout,
 because that text is what a repository binds and the engine compares; a
 looser spelling would reach SQL Server as a conversion error and come
 back as a 500.
@@ -708,8 +715,8 @@ through only when hCaptcha says a person solved the token in the
 `hcaptcha_token` field of its JSON body. A request without a token is
 answered 400 and a token hCaptcha turns down 403. The check ends after ten
 seconds, or with the request's deadline if that is sooner; one that gets no
-answer lets nobody through and is a logged 500. A self-hosted
-[Cap](https://trycap.dev) server takes hCaptcha's place when
+answer, or is refused for a wrong secret, lets nobody through and is a logged
+500. A self-hosted [Cap](https://trycap.dev) server takes hCaptcha's place when
 `fiber.hcaptcha.site_verify_url` is `https://<host>/<site key>/siteverify`;
 the page then sends the Cap widget's token in the same field.
 `DigestAuth` goes on the routes it guards and lets a request through only
@@ -856,14 +863,14 @@ carry their issue time and an HMAC under a key drawn at startup, so it
 keeps no table: a nonce lives five minutes, a restart invalidates every
 one, and an answer captured in that window can be replayed. Over TLS
 nobody captures one; a route whose effect must not repeat needs a replay
-check of its own.
+check of its own. Each copy of a service draws its own key, so behind a
+load balancer a client has to reach the same copy every time.
 
 ## Spreadsheets
 
 ### xlsx
 
-Reads a workbook against a layout the caller declares, over
-`xuri/excelize`.
+Reads a workbook against a layout the caller declares.
 
 ```go
 cols := []xlsx.Column{
@@ -880,8 +887,6 @@ wb, err := xlsx.Open(path, xlsx.Layout{
 if err != nil {
     return err
 }
-defer wb.Close()
-
 if err := wb.VerifyHeaders(cols); err != nil {
     return err // *xlsx.LayoutError, wrap it with your own advice
 }
@@ -925,13 +930,8 @@ wb, err := xlsx.OpenBytes(data, xlsx.Layout{
     HeaderRow: 5, GroupRow: -1, FirstRow: 6,
 })
 if err != nil {
-    // ErrNotWorkbook, ErrTooLarge and *TruncatedError are safe to
-    // show the sender; anything else can wrap excelize's own error.
-    return err
+    return err // ErrNotWorkbook, say: each is safe to show the sender
 }
-// The grid stays readable after Close. Only links need the workbook
-// open: on a closed one Hyperlink answers "" and Link ErrClosed.
-_ = wb.Close()
 
 cols := xlsx.ColumnsFromA("Kode SKPD", "Nama SKPD", "Nilai")
 if err := wb.VerifyHeaders(cols); err != nil {
@@ -943,15 +943,17 @@ The workbook is checked before it is read: content that is no ZIP
 archive or lists no sheet is refused, and so is one whose ZIP directory
 alone says it would expand past `MaxUnzippedBytes`, a variable set to
 1 GiB, or past `MaxUnzippedRatio` times its own size, 30, which keeps a
-small upload from asking for minutes of work. A sheet with a fault among
+small upload from asking for minutes of work. So is one whose cells
+together show more text than ten times what it expands to, since any number
+of cells can share one long text. A sheet with a fault among
 its rows is refused with how far it reads, where excelize would hand back
 the rows above the fault as all there is. The sheet is kept as the text
 of its filled cells, a repeated text once, so what it takes in memory
-follows from the size of the file. Opening it never asks excelize for its
-model of every cell, which is what lets a large export be read at all;
-`Hyperlink` and `Link` do ask for that model, on first use. `HasMacros`
-reports a VBA project for a caller with a policy on them, and `Unescape`
-decodes the `_x000D_` escapes some writers leave in a cell.
+follows from the size of the file. No workbook is handed to excelize,
+which a crafted file of a few kilobytes can keep busy for minutes, and
+nothing stays open, so there is nothing to close. `HasMacros` reports a
+VBA project for a caller with a policy on them, and `Unescape` decodes
+the `_x000D_` escapes some writers leave in a cell.
 
 ### importer
 
@@ -1105,8 +1107,8 @@ Extensions are allowlisted — PDF and the common image types by default;
 `RegisterExts(OfficeExts)` adds the office formats and `RegisterExt` any
 other — and `DetectContentType` will only report a type the allowlist
 admits or the generic `application/octet-stream`, so a `.pdf` full of
-text never comes back as `text/plain`. A text format such as CSV also
-needs `RegisterContainer`, or a genuine file sniffs as plain text and is
+text never comes back as `text/plain`. A text format such as CSV sniffs
+as plain text, so registering `.csv` admits the name and the file is
 recorded as `application/octet-stream`. `MaxFileBytes` (20 MiB) and
 `MaxNameLen` (100 bytes) are variables; `MaxNameLen` mirrors a database
 column width, so widen the column before raising it.
@@ -1181,9 +1183,8 @@ Input without an offset — `datetime-local`, a bare date, the SQL
 timestamp — resolves in `time.Local`, which is why the process zone has
 to match the driver's; see [Database](#database).
 
-`MonthName` and `DayName` give the Indonesian names for writing a date
-out: `DayName(t.Weekday()) + ", 2 " + MonthName(t.Month())` reads
-`Senin, 2 Februari`.
+`MonthName` gives the Indonesian name of a month, for writing a date out:
+`"2 " + MonthName(t.Month()) + " 2026"` reads `2 Februari 2026`.
 
 ### whatsapp
 
@@ -1203,11 +1204,11 @@ err = svc.SendDocument(ctx, "628123456789", pdf,
 
 First run prints a QR code to stdout and waits to be paired — for
 minutes, with nothing bounding the wait. The device credentials land in
-`whatsapp.db` in the working directory, and later runs reconnect
-silently. `NewContext` takes a context that bounds the wait and a store
-path, so two services started from one directory need not share a
-device. `ErrNotPaired` separates that first-run state from a broken
-store or network, so a caller can carry on with notifications off.
+`whatsapp.db` in the working directory, readable by the service's own user
+alone, and later runs reconnect silently. `NewContext` takes a context that
+bounds the wait and a store path, so two services started from one directory
+need not share a device. `ErrNotPaired` separates that first-run state from
+a broken store or network, so a caller can carry on with notifications off.
 
 While a code is on screen it is also logged at info level under `qr`, as
 a fallback for a terminal that cannot draw it. That line is the whole
@@ -1346,6 +1347,9 @@ suite, since it is the misconfiguration the package exists to expose.
 
 These tests create and drop their own tables. Point the DSNs at a scratch
 database, never at one holding data.
+
+`.github/workflows/test.yml` runs all of this, against both engines, on
+every pull request and every push to `main`.
 
 The suites for `fileutil.go`, unit and integration alike, carry a `unix`
 build constraint, because the permission tests need `syscall.Umask`, so

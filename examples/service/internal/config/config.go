@@ -390,8 +390,8 @@ func (c *Config) validateCrossSection() []error {
 	//
 	// The floor covers one multipart file per request. It does not cover
 	// a route taking several files in one body, which is refused whole
-	// once it passes the limit, nor a file sent as base64 in a JSON body
-	// (fileutil.DecodeBase64File), which is a third larger on the wire.
+	// once it passes the limit, nor a file sent as base64 in a JSON body,
+	// which is a third larger on the wire.
 	// Such a route needs a higher limit, sized for what it carries, and
 	// nothing here checks that it was set.
 	//

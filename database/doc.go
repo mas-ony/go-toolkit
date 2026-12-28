@@ -4,9 +4,9 @@
 // is the only package here that knows a driver name.
 //
 // Six files, four jobs. db.go builds a driver-specific DSN, opens the
-// pool and tunes it. tx.go runs a function inside a transaction and decides
-// when that transaction commits, rolls back, or re-raises a panic.
-// dialect.go, read_helpers.go and namespace.go assemble query text:
+// pool and tunes it. tx.go runs a function inside a transaction, which
+// commits or rolls back by how the function ended. dialect.go,
+// read_helpers.go and namespace.go assemble query text:
 // respectively the grammar MySQL and SQL Server spell differently, the
 // clause assembly they spell the same, and namespace-qualified table names.
 // refusal.go reads a failed statement's answer: whether the table refused
@@ -181,7 +181,6 @@
 //	column names in SELECT     SelectClause, through its allowed map
 //	extra SELECT expressions   SelectClause's extra, from literals
 //	column names in ORDER BY   SortClause, through its allowlist
-//	column names in GROUP BY   GroupClause, through its allowlist
 //	namespace and table names  Qualify, from literals in each repository
 //	row caps                   ApplyLimit, from an int the repository passes
 //	insert targets             Insert and InsertReturningID, from literals
@@ -338,8 +337,8 @@
 //
 // Errors keep their shape on the way out. A begin failure is wrapped, fn's
 // error is returned untouched so callers can errors.Is their own sentinels,
-// commit's error is returned as-is, and a panic is rolled back and
-// re-raised rather than converted.
+// commit's error is returned as-is, and a panic rolls back and goes on
+// rather than being converted.
 //
 // # What the tests hold in place
 //

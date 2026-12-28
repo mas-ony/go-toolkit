@@ -41,6 +41,7 @@ const maxCaptchaToken = 32 << 10
 // context when that is less, so an hCaptcha that stops answering cannot
 // hold the requests it is checking. A check that fails lets nobody through:
 // its error is returned as it is, for ErrorHandler to log and answer 500.
+// An answer that blames cfg and not the token is such a failure too.
 //
 // cfg has to pass Validate. A route mounted without a secret would turn
 // every request away, so HCaptcha panics here, at startup, as DigestAuth
@@ -77,12 +78,16 @@ func HCaptcha(cfg *config.HCaptchaConfig) fiber.Handler {
 			"response": {body.Token},
 		}
 		var answer struct {
-			Success bool `json:"success"`
+			Success bool            `json:"success"`
+			Codes   json.RawMessage `json:"error-codes"`
 		}
 		err = client.Do(ctx, fiber.MethodPost, verify,
 			[]byte(form.Encode()), fiber.MIMEApplicationForm, &answer)
 		if err != nil && !turnedDown(err) {
 			return fmt.Errorf("checking the captcha token: %w", err)
+		}
+		if blamesConfig(string(answer.Codes)) {
+			return fmt.Errorf("checking the captcha token: %s", answer.Codes)
 		}
 		if !answer.Success {
 			return fiber.NewError(fiber.StatusForbidden,
@@ -100,5 +105,13 @@ func turnedDown(err error) bool {
 	e, ok := errors.AsType[*httpclient.Error](err)
 	return ok && slices.Contains([]int{fiber.StatusBadRequest,
 		fiber.StatusForbidden, fiber.StatusNotFound}, e.Status) &&
-		strings.Contains(e.Msg, `"success":false`)
+		strings.Contains(e.Msg, `"success":false`) && !blamesConfig(e.Msg)
+}
+
+// blamesConfig reports whether a refusal is about the secret, the site key
+// or the address of the check, with which nobody gets through, rather than
+// about a token. NOT_FOUND is what Cap calls a path it does not serve.
+func blamesConfig(refusal string) bool {
+	return strings.Contains(refusal, "secret") ||
+		strings.Contains(refusal, "NOT_FOUND")
 }

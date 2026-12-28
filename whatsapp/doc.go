@@ -47,6 +47,10 @@
 // it on storage that survives a restart — losing the file means pairing
 // again.
 //
+// Whoever reads the file can send as the account, so New lets only its owner
+// read it, the user the service runs as. A backup has to run as that user or
+// as root.
+//
 // # The QR code is a live credential
 //
 // While a code is on screen it is also emitted as an INFO log line under the

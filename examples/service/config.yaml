@@ -843,21 +843,22 @@ fiber:
   #
   # The token is read from the JSON body's hcaptcha_token field, and a
   # request without one is answered 400. A token hCaptcha turns down is
-  # answered 403. A check that gets no answer within ten seconds lets
-  # nobody through and is answered 500.
+  # answered 403. A check that gets no answer within ten seconds, or is
+  # refused for one of the settings below, lets nobody through and is
+  # answered 500, and the log says why.
   hcaptcha:
     # The site's secret key from the hCaptcha dashboard, or from Cap's when
     # site_verify_url names a Cap server, sent with every check. Required.
     # Leave it blank here and supply it as FIBER_HCAPTCHA_SECRET_KEY; the
     # startup log shows only whether it is set. A wrong one answers every
-    # request 403.
+    # request 500.
     secret_key: ""
 
     # Where checks are sent. Empty means
     # https://api.hcaptcha.com/siteverify; set it for a proxy in front of
     # hCaptcha, or for a self-hosted Cap server (https://trycap.dev), as
     # https://<host>/<site key>/siteverify. A wrong site key or path there
-    # answers every request 403. The secret travels in every check, so
+    # answers every request 500. The secret travels in every check, so
     # http:// is accepted only for localhost, 127.0.0.1 or ::1.
     site_verify_url: ""
 

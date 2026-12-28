@@ -357,8 +357,6 @@ func Execute(
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = wb.Close() }()
-
 	run.Opt.Layout.Sheet = wb.SheetName()
 
 	if err := wb.VerifyHeaders(ds.Columns()); err != nil {

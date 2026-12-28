@@ -617,7 +617,6 @@ func TestNewSourceOnlyForcesTheEpochOn(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = wb.Close() })
 
 		src := NewSource(wb, c.force)
 		if got := src.Date1904(); got != c.want {

@@ -9,17 +9,17 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/mas-ony/go-toolkit/ptr"
 	"github.com/xuri/excelize/v2"
 )
 
-// mergedRange is one merged block of the sheet, resolved to coordinates
-// once at open so a caption lookup is a comparison rather than a string
-// parse per call.
-type mergedRange struct {
+// cellRange is a block of cells and the text that goes with it: what a
+// merged block shows, or what a hyperlink points at. It is resolved to
+// coordinates once at open, so looking a cell up is a comparison rather
+// than a string parse per call.
+type cellRange struct {
 	minCol, minRow int
 	maxCol, maxRow int
-	value          string
+	text           string
 }
 
 // gridCell is one filled cell of a row: the number of its column, and its
@@ -27,6 +27,31 @@ type mergedRange struct {
 type gridCell struct {
 	col  int
 	text string
+}
+
+// gridPos is the place of a cell in the grid, both numbers 1-based.
+type gridPos struct {
+	row, col int
+}
+
+// grid is what a sheet holds. It is read once, at Open, and not written
+// after that.
+type grid struct {
+	// rows are the filled cells of each row, in column order. An empty
+	// cell is not among them, which is what keeps a sheet filled in its
+	// last column alone from costing the sixteen thousand columns in front.
+	rows [][]gridCell
+
+	// merges are the merged blocks, each with the text of its top-left
+	// cell, the one cell of a merged block a sheet stores anything in.
+	merges []cellRange
+
+	// links are the cells that carry a hyperlink, each with its target.
+	links []cellRange
+
+	// formulaLinks holds the target of every HYPERLINK() formula, by the
+	// cell the formula is in.
+	formulaLinks map[gridPos]string
 }
 
 // Layout describes where the data is in a particular workbook.
@@ -100,22 +125,9 @@ type Column struct {
 	Purpose string
 }
 
-// File is an open spreadsheet and its resolved layout.
+// File is a spreadsheet read into memory, and its resolved layout.
 type File struct {
-	// file is the open workbook, and nil once the File is closed.
-	// Hyperlink and Link read through it, and everything else reads the
-	// grid below.
-	file *excelize.File
-
-	// rows is the whole sheet, read once at Open: the filled cells of
-	// each row, in column order. An empty cell is not in it, which is what
-	// keeps a sheet filled in its last column alone from costing the
-	// sixteen thousand columns in front.
-	rows [][]gridCell
-
-	// merges are the sheet's merged blocks, resolved once at Open for
-	// Caption.
-	merges []mergedRange
+	grid
 
 	// layout is the Layout Open was given, with Sheet filled in when it
 	// was left to default.
@@ -131,28 +143,6 @@ type File struct {
 
 	// macros reports that the workbook carries a VBA project.
 	macros bool
-}
-
-// ErrClosed is what Link answers for a File that has been closed. A
-// hyperlink is read through the workbook, which Close lets go of, and
-// without this the answer would be ErrNoLink: that the cell carries no
-// link, of a cell nobody looked at.
-var ErrClosed = errors.New("workbook is closed")
-
-// uses1904 reports whether the workbook counts dates from 1904 rather
-// than 1900. A workbook that cannot be asked, or that does not say, counts
-// from 1900.
-//
-// Asking the file is better than asking the operator. A workbook authored
-// in classic Mac Excel shifts every date by four years and a day when
-// read with the wrong epoch, and the resulting dates are all plausible —
-// nothing about "1996-02-16" says it should have been 2000-02-17. A
-// caller that needs to override this, for a file whose property was lost
-// in a round-trip through another tool, passes its own value to whatever
-// consumes Date1904.
-func uses1904(f *excelize.File) bool {
-	props, err := f.GetWorkbookProps()
-	return err == nil && ptr.Value(props.Date1904)
 }
 
 // normaliseCaption lowercases a caption and collapses runs of whitespace
@@ -228,70 +218,41 @@ func cellAt(rows [][]gridCell, row, col int) string {
 	return cells[i].text
 }
 
-// mergedRanges resolves the references of a sheet's merged blocks, each
-// written as the sheet writes it ("C5:E5"), to coordinates. The value of
-// a block is the value of its top-left cell, the one cell of a merged
-// block a sheet stores anything in.
-//
-// A reference that cannot be read is skipped rather than failed. The
-// list is only used to resolve header captions, and a sheet whose merges
-// cannot be read still imports correctly — the header check simply
-// reports the columns whose caption lives in a neighbouring cell, which
-// is a far better outcome than refusing to open the file.
-func mergedRanges(refs []string, rows [][]gridCell) []mergedRange {
-	out := make([]mergedRange, 0, len(refs))
-	for _, ref := range refs {
-		from, to, ok := strings.Cut(ref, ":")
-		if !ok {
-			continue
-		}
-		minCol, minRow, err := excelize.CellNameToCoordinates(from)
-		if err != nil {
-			continue
-		}
-		maxCol, maxRow, err := excelize.CellNameToCoordinates(to)
-		if err != nil {
-			continue
-		}
-		// A range written from its bottom-right corner is the same
-		// block.
-		minCol, maxCol = min(minCol, maxCol), max(minCol, maxCol)
-		minRow, maxRow = min(minRow, maxRow), max(minRow, maxRow)
-		out = append(out, mergedRange{
-			minCol: minCol, minRow: minRow,
-			maxCol: maxCol, maxRow: maxRow,
-			value: cellAt(rows, minRow, minCol),
-		})
+// parseRange resolves a reference as a sheet writes it, to a block
+// ("C5:E5") or to one cell ("C5"), and reports whether it could be read.
+func parseRange(ref string) (cellRange, bool) {
+	from, to, ok := strings.Cut(ref, ":")
+	if !ok {
+		to = from
 	}
-	return out
+	col1, row1, err1 := excelize.CellNameToCoordinates(from)
+	col2, row2, err2 := excelize.CellNameToCoordinates(to)
+	// A range written from its bottom-right corner is the same block.
+	return cellRange{
+		minCol: min(col1, col2), minRow: min(row1, row2),
+		maxCol: max(col1, col2), maxRow: max(row1, row2),
+	}, err1 == nil && err2 == nil
 }
 
-// closeFailed closes a workbook that is not going to be handed out: what
-// excelize returned beside an error, which can be a workbook with
-// temporary files of its own, or one whose sheet load could not read.
-func closeFailed(f *excelize.File) {
-	if f != nil {
-		_ = f.Close()
+// covering returns the first of ranges the cell at a 1-based row and
+// column is in, and a zero cellRange when it is in none.
+func covering(ranges []cellRange, row, col int) cellRange {
+	for _, r := range ranges {
+		if r.contains(row, col) {
+			return r
+		}
 	}
+	return cellRange{}
 }
 
-// load reads the sheet the layout names, from the archive f was opened
-// from. It closes f when it fails.
-func load(
-	f *excelize.File, arc *archive, layout Layout, dir string,
-) (*File, error) {
+// load reads the sheet the layout names from the archive.
+func load(arc *archive, layout Layout, dir string) (*File, error) {
 	if layout.Sheet == "" {
-		names := f.GetSheetList()
-		if len(names) == 0 {
-			closeFailed(f)
-			return nil, errNoSheet
-		}
-		layout.Sheet = names[0]
+		layout.Sheet = arc.sheets[0].name // inspect refuses a list of none
 	}
 
-	rows, merges, err := arc.readSheet(layout.Sheet)
+	g, err := arc.readSheet(layout.Sheet)
 	if err != nil {
-		closeFailed(f)
 		if _, ok := errors.AsType[*TruncatedError](err); ok {
 			return nil, err // it names the sheet itself
 		}
@@ -299,12 +260,10 @@ func load(
 	}
 
 	return &File{
-		file:     f,
-		rows:     rows,
-		merges:   mergedRanges(merges, rows),
+		grid:     *g,
 		layout:   layout,
 		dir:      dir,
-		date1904: uses1904(f),
+		date1904: arc.date1904,
 		macros:   arc.macros,
 	}, nil
 }
@@ -326,17 +285,12 @@ func openPath(path string, layout Layout) (*File, error) {
 	if err != nil {
 		return nil, err
 	}
-	f, err := excelize.OpenFile(path)
-	if err != nil {
-		closeFailed(f)
-		return nil, err
-	}
 
 	dir, err := filepath.Abs(filepath.Dir(path))
 	if err != nil {
 		dir = filepath.Dir(path)
 	}
-	return load(f, arc, layout, dir)
+	return load(arc, layout, dir)
 }
 
 // ColumnIndex returns the 1-based number of a column letter, "A" being 1,
@@ -399,9 +353,14 @@ func ColumnsFromA(captions ...string) []Column {
 //
 // It fails with ErrNotWorkbook for a file that is no workbook, and with
 // ErrTooLarge for one that would expand past MaxUnzippedBytes, or past
-// MaxUnzippedRatio times its own size. Both are decided before excelize
-// is handed the file: the caps on the ZIP directory alone, and the
-// sheets on the three small parts that say which there are and where.
+// MaxUnzippedRatio times its own size. Both are decided before the sheet
+// is read: the caps on the ZIP directory alone, and the sheets on the
+// three small parts that say which there are and where. The one thing left
+// to the reading is a sheet whose cells share so long a text that together
+// they show more than the caps allow, which is ErrTooLarge too.
+//
+// Nothing stays open, so there is nothing to close: what the File answers
+// comes from what was read here.
 //
 // Every error leads with path, those two included. What is safe to show
 // whoever sent the workbook is the error errors.Is or errors.As finds
@@ -417,35 +376,26 @@ func Open(path string, layout Layout) (*File, error) {
 // OpenBytes is Open for a workbook held in memory, which is where an
 // upload is: nothing has to be written to disk for it to be read.
 //
-// data is not kept, and is not changed. Excelize makes a copy of its
-// own to read from, and unpacks a sheet of more than 16 MiB of XML into
-// a file in the system's temporary directory, which Close removes.
+// data is not kept, and is not changed.
 //
 // The File has no directory. Dir is empty, and Link leaves a relative
 // target relative.
 //
-// No error names a path on the host unless excelize's own does, which
-// only its failure to write that temporary file would. The three this
-// package raises here are safe to show whoever sent the workbook:
-// ErrNotWorkbook, ErrTooLarge and *TruncatedError.
+// No error names a path on the host, since nothing on it is read or
+// written, so each is safe to show whoever sent the workbook.
 func OpenBytes(data []byte, layout Layout) (*File, error) {
 	arc, err := inspect(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
 		return nil, err
 	}
-	f, err := excelize.OpenReader(bytes.NewReader(data))
-	if err != nil {
-		closeFailed(f)
-		return nil, fmt.Errorf("opening the workbook: %w", err)
-	}
-	return load(f, arc, layout, "")
+	return load(arc, layout, "")
 }
 
 // contains reports whether a 1-based row and column index fall inside the
 // range.
-func (m mergedRange) contains(row, col int) bool {
-	return row >= m.minRow && row <= m.maxRow &&
-		col >= m.minCol && col <= m.maxCol
+func (r cellRange) contains(row, col int) bool {
+	return row >= r.minRow && row <= r.maxRow &&
+		col >= r.minCol && col <= r.maxCol
 }
 
 // Error renders every mismatch, one per line.
@@ -470,31 +420,17 @@ func (c Column) String() string {
 	return fmt.Sprintf("column %s (%s)", c.Col, c.Purpose)
 }
 
-// mergedValue returns the value of the merged block covering a cell, or
-// "" when the cell is not part of one.
-func (w *File) mergedValue(row int, col string) string {
+// captionAt reads one header cell, falling back to the merged block it
+// belongs to.
+func (w *File) captionAt(row int, col string) string {
 	idx, ok := ColumnIndex(col)
 	if !ok {
 		return ""
 	}
-	for _, m := range w.merges {
-		if m.contains(row, idx) {
-			return m.value
-		}
-	}
-	return ""
-}
-
-// captionAt reads one header cell, falling back to the merged block it
-// belongs to.
-func (w *File) captionAt(row int, col string) string {
-	if row < 1 {
-		return ""
-	}
-	if v := Trim(w.Cell(row, col)); v != "" {
+	if v := Trim(cellAt(w.rows, row, idx)); v != "" {
 		return v
 	}
-	return Trim(w.mergedValue(row, col))
+	return Trim(covering(w.merges, row, idx).text)
 }
 
 // Dir returns the absolute directory holding the workbook. A relative
@@ -516,7 +452,16 @@ func (w *File) Dir() string { return w.dir }
 // kind it accepts.
 func (w *File) HasMacros() bool { return w.macros }
 
-// Date1904 reports the workbook's own epoch setting.
+// Date1904 reports the workbook's own epoch setting: whether it counts
+// dates from 1904 rather than 1900.
+//
+// Asking the file is better than asking the operator. A workbook authored
+// in classic Mac Excel shifts every date by four years and a day when
+// read with the wrong epoch, and the resulting dates are all plausible —
+// nothing about "1996-02-16" says it should have been 2000-02-17. A
+// caller that needs to override this, for a file whose property was lost
+// in a round-trip through another tool, passes its own value to whatever
+// consumes Date1904.
 func (w *File) Date1904() bool { return w.date1904 }
 
 // Matches reports whether a caption read from the sheet is one this
@@ -555,43 +500,35 @@ func (w *File) Cell(row int, col string) string {
 // Two storage forms are checked, because a workbook can use either and
 // they are invisibly different to whoever built it:
 //
-//  1. A real hyperlink, written into the sheet's relationship file.
-//     Excelize follows the relationship and hands back the external
-//     target, which on a Windows-authored file is typically a relative
-//     path with backslash separators and spaces in it.
+//  1. A real hyperlink, whose target is in the sheet's relationship
+//     file, and on a Windows-authored file is typically a relative path
+//     with backslash separators and spaces in it. It covers the cells it
+//     was put on, which can be a block of them.
 //  2. A HYPERLINK() formula, whose first argument is the target. This
 //     form appears when the link is generated from other columns rather
 //     than created by browsing to a file, which is the style a
 //     spreadsheet built out of VLOOKUPs and =IF() comparisons tends to
-//     be written in throughout.
+//     be written in throughout. A merged block has its formula in the
+//     top-left cell, and every cell of the block answers with it.
 //
-// Errors are swallowed: a cell with no hyperlink is the ordinary case,
-// not a failure, and every caller treats "" and "lookup failed"
-// identically. A closed File is one of them, and answers "" for every
-// cell; Link is the one that says so.
+// A cell with no hyperlink is the ordinary case, not a failure, and so is
+// a hyperlink whose target the workbook does not hold: both answer "".
 func (w *File) Hyperlink(row int, col string) string {
-	if w.file == nil {
+	idx, ok := ColumnIndex(col)
+	if !ok {
 		return ""
 	}
-	cell := fmt.Sprintf("%s%d", col, row)
-
-	// shortcut: excelize walks every link of the sheet on each call, 3 s
-	// for 8,000 linked rows and 13 s for 16,000; have readSheet collect
-	// them, as it does the merges, once a service imports that many.
-	ok, target, err := w.file.GetCellHyperLink(w.layout.Sheet, cell)
-	if err == nil && ok {
-		if t := strings.TrimSpace(target); t != "" {
-			return t
-		}
+	// shortcut: each call walks every link of the sheet, 3 s in all for
+	// 65,530 linked rows, the most Excel keeps, and hours for a file made
+	// to be slow; index them by cell before an import has to be faster or
+	// reads the links of a file a stranger sent.
+	if target := covering(w.links, row, idx).text; target != "" {
+		return target
 	}
-
-	formula, err := w.file.GetCellFormula(w.layout.Sheet, cell)
-	if err == nil {
-		if t := hyperlinkFormulaTarget(formula); t != "" {
-			return t
-		}
+	if m := covering(w.merges, row, idx); m.minRow > 0 {
+		row, idx = m.minRow, m.minCol
 	}
-	return ""
+	return w.formulaLinks[gridPos{row, idx}]
 }
 
 // Link is Hyperlink resolved against the workbook's own directory: the
@@ -604,17 +541,13 @@ func (w *File) Hyperlink(row int, col string) string {
 //
 // The errors are ResolveLink's: ErrNoLink when the cell carries no
 // hyperlink, ErrNotAFile when the target is a web page, a mailbox, or
-// another cell in the workbook. A File that has been closed answers
-// ErrClosed for every cell.
+// another cell in the workbook.
 //
 // A workbook opened with OpenBytes has no directory, so a relative
 // target stays relative: Path is the target as the workbook stores it,
 // for the caller to join onto the directory it knows the documents to
 // be under.
 func (w *File) Link(row int, col string) (LinkTarget, error) {
-	if w.file == nil {
-		return LinkTarget{}, ErrClosed
-	}
 	return ResolveLink(w.Hyperlink(row, col), w.dir)
 }
 
@@ -719,7 +652,7 @@ func (w *File) VerifyHeaders(cols []Column) error {
 		if spec.Matches(caption) {
 			continue
 		}
-		found := fmt.Sprintf("%q", caption)
+		found := fmt.Sprintf("%.100q", caption) // cut as notANumber's is
 		if caption == "" {
 			found = "an empty cell"
 		}
@@ -739,26 +672,8 @@ func (w *File) VerifyHeaders(cols []Column) error {
 	}
 }
 
-// Close releases what excelize holds of the workbook: the temporary file
-// a large sheet was unpacked into, which it removes, and the parts it
-// unpacked into memory, which go with the workbook itself when the File
-// lets go of it. Excelize's own Close frees only the first, so a File
-// that kept the workbook would keep those parts for as long as it lived,
-// closed or not.
+// Close does nothing, and returns nil.
 //
-// The grid is the File's own, so everything that only reads it goes on
-// answering after Close: Cell, Caption, VerifyHeaders, DataRows and the
-// rest. A caller that reads nothing else can therefore close as soon as
-// Open returns, and hold only the text of the cells for as long as its
-// work takes. Hyperlink and Link read through the workbook, and are not
-// for a closed File: Hyperlink answers "" and Link ErrClosed.
-//
-// Closing a File a second time does nothing, and returns nil.
-func (w *File) Close() error {
-	if w.file == nil {
-		return nil
-	}
-	err := w.file.Close()
-	w.file = nil
-	return err
-}
+// Deprecated: Open leaves nothing open, so there is nothing to close. The
+// method is here for the callers that already have the call.
+func (w *File) Close() error { return nil }

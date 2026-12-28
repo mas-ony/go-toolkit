@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
 	"unicode/utf8"
@@ -16,7 +17,7 @@ import (
 	// package is never referenced by name, only for the side effect of its
 	// init() registering the "sqlite3" driver name. Pure Go — SQLite built
 	// to Wasm and translated to Go ahead of time — so there is no cgo and
-	// no gcc at build time. See NewContext for why the registered NAME is
+	// no gcc at build time. See openStore for why the registered NAME is
 	// what picked this driver, and what the sandbox costs per connection.
 	_ "github.com/ncruces/go-sqlite3/driver"
 	"github.com/rs/zerolog"
@@ -229,9 +230,45 @@ func storeFile(path string) string {
 // "file:" with a single slash covers both shapes: "file:whatsapp.db" is
 // relative to the working directory and "file:/var/lib/app/whatsapp.db" is
 // absolute, so nothing here has to tell them apart.
+//
+// modeof gives the journal, which holds pages of the store while a write
+// runs, the mode openStore gives the store itself. SQLite reads a "+" in a
+// value as it stands, so a space is written "%20".
 func storeDSN(path string) string {
-	return "file:" + sqliteURIEscaper.Replace(storeFile(path)) + "?" +
-		storePragmas
+	file := storeFile(path)
+	return "file:" + sqliteURIEscaper.Replace(file) + "?" + storePragmas +
+		"&modeof=" + strings.ReplaceAll(url.QueryEscape(file), "+", "%20")
+}
+
+// openStore opens the credential store a store path names, creating it when
+// there is none, and lets nobody but its owner read it: whoever can is able
+// to send as the account.
+//
+// "sqlite3" does two jobs here: sqlstore passes it to sql.Open as the
+// driver name AND uses it to choose its own SQL dialect. That coupling is
+// what picked the driver. A driver registered under any other name forces
+// the two apart — modernc.org/sqlite registers "sqlite", and reaching it
+// means opening the *sql.DB here and switching to sqlstore.NewWithDB so
+// whatsmeow still hears "sqlite3". This driver registers "sqlite3" itself,
+// so the one name serves both jobs and nothing needs bridging.
+//
+// NewWithDB is also the way in if this ever needs SetMaxOpenConns. Every
+// pooled connection runs in its own Wasm instance, so the pool costs more
+// memory here than it would with a cgo driver, and capping it at one would
+// close the locking question storePragmas raises from the other side.
+// Neither is worth doing for a store this small until something says
+// otherwise.
+func openStore(
+	ctx context.Context, path string, log waLog.Logger,
+) (*sqlstore.Container, error) {
+	container, err := sqlstore.New(ctx, "sqlite3", storeDSN(path), log)
+	if err != nil {
+		return nil, fmt.Errorf("whatsapp: init store: %w", err)
+	}
+	if err := os.Chmod(storeFile(path), 0o600); err != nil {
+		log.Warnf("others may be able to read the store: %v", err)
+	}
+	return container, nil
 }
 
 // pair links client's device by QR code, for a store that holds no device ID
@@ -350,28 +387,12 @@ func NewContext(
 	waLogger := waLog.Zerolog(
 		log.With().Str("component", "whatsmeow").Logger())
 
-	// "sqlite3" does two jobs here: sqlstore passes it to sql.Open as the
-	// driver name AND uses it to choose its own SQL dialect. That coupling
-	// is what picked the driver. A driver registered under any other name
-	// forces the two apart — modernc.org/sqlite registers "sqlite", and
-	// reaching it means opening the *sql.DB here and switching to
-	// sqlstore.NewWithDB so whatsmeow still hears "sqlite3". This driver
-	// registers "sqlite3" itself, so the one name serves both jobs and
-	// nothing needs bridging.
-	//
-	// NewWithDB is also the way in if this ever needs SetMaxOpenConns.
-	// Every pooled connection runs in its own Wasm instance, so the pool
-	// costs more memory here than it would with a cgo driver, and capping
-	// it at one would close the locking question above from the other
-	// side. Neither is worth doing for a store this small until something
-	// says otherwise.
-	container, err := sqlstore.New(ctx, "sqlite3", storeDSN(storePath),
-		waLogger)
+	container, err := openStore(ctx, storePath, waLogger)
 	if err != nil {
-		return nil, fmt.Errorf("whatsapp: init store: %w", err)
+		return nil, err
 	}
 
-	// sqlstore.New opens a *sql.DB, so every failure below has to close it.
+	// openStore opens a *sql.DB, so every failure below has to close it.
 	// The error this function returns is meant to be non-fatal, so a leaked
 	// container is not collected by a dying process: it holds the
 	// whatsapp.db file handle and a database/sql pool for the life of a

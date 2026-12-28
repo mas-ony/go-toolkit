@@ -1,0 +1,53 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    # Scratch servers: the integration suites create and drop tables.
+    services:
+      mariadb:
+        image: mariadb:12
+        env:
+          MARIADB_ROOT_PASSWORD: scratch
+          MARIADB_DATABASE: scratch
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 5s
+          --health-retries 20
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2025-latest
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: Scratch.2026
+        ports: ["1433:1433"]
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -C -b -U sa -P Scratch.2026 -Q 'SELECT 1'"
+          --health-interval 5s
+          --health-retries 30
+
+    env:
+      TZ: Asia/Jakarta # the zone both DSNs name, as datetime's suite needs
+      DB_TEST_MYSQL_DSN: "root:scratch@tcp(127.0.0.1:3306)/scratch\
+        ?parseTime=true&loc=Asia%2FJakarta"
+      DB_TEST_SQLSERVER_DSN: "sqlserver://sa:Scratch.2026@127.0.0.1\
+        ?database=tempdb&encrypt=disable&timezone=Asia%2FJakarta"
+
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go vet -tags integration ./...
+      - run: go test -race -tags integration ./...
