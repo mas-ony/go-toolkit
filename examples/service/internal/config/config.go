@@ -1,44 +1,3 @@
-// Package config loads the service's configuration: config.yaml, with
-// environment variables overriding it key by key, read into the typed
-// sections of github.com/mas-ony/go-toolkit/config.
-//
-// New validates every section this deployment uses, then the rules no
-// single section can check, and reports every problem in one error, so
-// one restart lists everything to fix. It logs nothing, because the
-// logger's format depends on app.env: build the logger from the result,
-// then call Log.
-//
-//	cfg, err := config.New("config.yaml")
-//	if err != nil {
-//		fmt.Fprintln(os.Stderr, err)
-//		os.Exit(2)
-//	}
-//	log := logger.New(cfg.App.Env)
-//	cfg.Log(log)
-//
-// Whether a section is validated depends on what switches it:
-//
-//   - fiber.jwt and fiber.session are switched by fiber.auth.mode, and
-//     notification.whatsapp, notification.email and
-//     notification.telegram by notification.channels. A switched-on
-//     section is validated even when nothing supplied it, so its missing
-//     keys are named at startup; a switched-off one is skipped even when
-//     supplied. An absent fiber.auth.mode switches both auth sections
-//     off, as an absent notification.channels switches off every channel.
-//   - notification, fiber.auth, database, fiber.client, fiber.hcaptcha
-//     and fiber.otel are optional: each is validated once any of its keys
-//     is supplied, by the file or the environment.
-//   - Every other section is always validated.
-//
-// fiber.body_limit is checked against fileutil.MaxFileBytes, the upload
-// size cap, which is set in code rather than configured. A caller that
-// changes the cap assigns it before calling New, or the check holds the
-// body limit against the old value.
-//
-// New reads configuration and nothing else: it opens no file but the
-// one at path and connects to nothing. Whether the database answers is
-// for the caller to check at startup, once a logger exists to report
-// it.
 package config
 
 import (
@@ -175,7 +134,8 @@ const multipartAllowance = 1 << 20
 
 // optional names the sections a deployment may leave out entirely,
 // keyed by the names sectionList gives them. Each is validated only
-// once some source supplies at least one of its keys; see plan.
+// once it counts as supplied, which the package comment explains; see
+// plan.
 //
 // Leaving out notification or auth is itself a setting rather than a
 // gap: no channel sends, and no authentication is selected. Both are
@@ -390,10 +350,8 @@ func (c *Config) validateCrossSection() []error {
 	//
 	// The floor covers one multipart file per request. It does not cover
 	// a route taking several files in one body, which is refused whole
-	// once it passes the limit, nor a file sent as base64 in a JSON body,
-	// which is a third larger on the wire.
-	// Such a route needs a higher limit, sized for what it carries, and
-	// nothing here checks that it was set.
+	// once it passes the limit. Such a route needs a higher limit, sized
+	// for what it carries, and nothing here checks that it was set.
 	//
 	// The cap is read as it stands when New runs, which is why a caller
 	// that changes it does so first. A cap of 0 or less means fileutil

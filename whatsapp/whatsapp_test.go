@@ -5,31 +5,38 @@ import (
 	"database/sql"
 	"errors"
 	"go/ast"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/mas-ony/go-toolkit/internal/testutil"
 	"github.com/rs/zerolog"
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/proto/waAdv"
 	"go.mau.fi/whatsmeow/types"
 	waLog "go.mau.fi/whatsmeow/util/log"
 )
 
-// Every test in this file drives a Service whose client field is a NIL
-// *whatsmeow.Client. That is not a shortcut around a missing fake — it is the
-// only seam this package has, and it is worth setting out why before reading
+// Every test of a send in this file drives a Service whose client field is a
+// NIL *whatsmeow.Client. That is not a shortcut around a missing fake — it is
+// the only seam a send has, and it is worth setting out why before reading
 // any assertion below.
 //
 // Service holds a CONCRETE *whatsmeow.Client, not an interface, so nothing can
-// be substituted for it. New is untestable for a second reason: it opens a
+// be substituted for it. New is out of reach for a second reason: it opens a
 // SQLite file, dials WhatsApp's servers, and on an unpaired store blocks on
 // the QR channel. So the reachable surface is SendText, SendDocument and
-// Disconnect, and reaching them means reaching them with a nil client.
+// Disconnect, and reaching them means reaching them with a nil client. What
+// New does with a paired device and no network is the one part a test does
+// reach; see TestPairedDeviceKeepsDialling.
 //
 // That works because whatsmeow guards its own entry points. Verified against
 // the whatsmeow revision pinned in go.mod — no version is named here on
@@ -50,9 +57,9 @@ import (
 //   - Anything past the first client call. SendDocument fails at Upload, so
 //     its second error message ("send document to …") is unreachable without a
 //     live client. See TestPhoneNormalisation.
-//   - The QR pairing flow, session persistence, and reconnect behaviour in
-//     New — including the unpaired-window check in pair, which is the one
-//     branch of New with a decision in it.
+//   - The QR pairing flow and a connection WhatsApp accepts — including the
+//     unpaired-window check in pair, which is the one branch of New with a
+//     decision in it.
 //   - Whether WhatsApp actually accepts a JID this package builds. The tests
 //     assert the string handed to whatsmeow, not the server's opinion of it.
 
@@ -910,6 +917,62 @@ func TestStoreDSN(t *testing.T) {
 					tc.path, got, tc.want)
 			}
 		})
+	}
+}
+
+// A paired device whose network is down at startup is kept, not given up:
+// NewContext returns the Service, and whatsmeow goes on dialling by itself.
+//
+// The device is made up, and no dial leaves the process: NewClient copies
+// http.DefaultTransport, so one that refuses every dial stands in for the
+// network. That variable is shared, so this test is not parallel.
+func TestPairedDeviceKeepsDialling(t *testing.T) {
+	dials := make(chan struct{}, 2)
+	testutil.Set[http.RoundTripper](t, &http.DefaultTransport,
+		&http.Transport{DialContext: func(
+			context.Context, string, string) (net.Conn, error) {
+			select {
+			case dials <- struct{}{}:
+			default:
+			}
+			return nil, &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}
+		}})
+
+	path := filepath.Join(t.TempDir(), "paired.db")
+	store, err := openStore(t.Context(), path, waLog.Noop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	device := store.NewDevice()
+	jid := types.NewADJID(testPhone, 0, 1)
+	device.ID = &jid
+	device.Account = &waAdv.ADVSignedDeviceIdentity{
+		Details:             []byte{1},
+		AccountSignature:    make([]byte, 64),
+		AccountSignatureKey: make([]byte, 32),
+		DeviceSignature:     make([]byte, 64),
+	}
+	if err := errors.Join(store.PutDevice(t.Context(), device),
+		store.Close()); err != nil {
+		t.Fatal(err)
+	}
+
+	svc, err := NewContext(t.Context(), zerolog.Nop(), path)
+	if err != nil {
+		t.Fatalf("NewContext = %v, want the Service", err)
+	}
+	defer svc.Disconnect()
+
+	// The first dial is NewContext's own, the second whatsmeow's.
+	for range 2 {
+		select {
+		case <-dials:
+		case <-time.After(5 * time.Second):
+			t.Fatal("nothing dialled again")
+		}
+	}
+	if svc.SendText(t.Context(), testPhone, "x") == nil {
+		t.Error("a send without a connection reported success")
 	}
 }
 

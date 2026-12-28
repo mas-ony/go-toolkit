@@ -5,13 +5,15 @@ package database
 // What the file promises: every credential byte survives the DSN it is
 // written into or is refused by name, the driver name sqlx sees picks the
 // right placeholders, the encrypt vocabulary reaches each driver translated,
-// a setting a driver's parser would reject is refused naming its key, and no
-// error New can return offline carries the password. Nothing here needs a
-// server; what an engine makes of the DSN is db_integration_test.go's.
+// a setting a driver's parser would reject is refused naming its key, no
+// error New can return offline carries the password, and the startup ping
+// ends with its context, whether the driver does or not. Nothing here needs
+// a server; what an engine makes of the DSN is db_integration_test.go's.
 
 import (
 	"context"
 	"errors"
+	"net"
 	"net/url"
 	"strings"
 	"testing"
@@ -949,6 +951,50 @@ func TestNewContextStopsBeforeDialingOnACancelledContext(t *testing.T) {
 			if elapsed >= pingTimeout {
 				t.Errorf("took %s, want well under pingTimeout (%s)",
 					elapsed, pingTimeout)
+			}
+		})
+	}
+}
+
+// NewContext must give up when its context does, also under a driver that
+// waits on. go-mssqldb dials under the context, then reads the server's
+// first reply with no deadline at all, so a SQL Server that accepts the
+// connection and stays silent would hold the startup for as long as it
+// does. go-sql-driver watches the context all the way.
+//
+// Nothing accepts from the listener: the kernel completes the connection,
+// and no byte ever comes back.
+func TestNewContextGivesUpOnASilentServer(t *testing.T) {
+	t.Parallel()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	for _, driver := range []string{"sqlserver", "mysql"} {
+		t.Run(driver, func(t *testing.T) {
+			t.Parallel()
+			cfg, app := testConfigs(driver, safeUsername)
+			cfg.Host = "127.0.0.1"
+			cfg.Port = ln.Addr().(*net.TCPAddr).Port
+
+			ctx, cancel := context.WithTimeout(t.Context(),
+				100*time.Millisecond)
+			defer cancel()
+
+			failed := make(chan error, 1)
+			go func() {
+				_, err := NewContext(ctx, cfg, app)
+				failed <- err
+			}()
+			select {
+			case err := <-failed:
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Errorf("err = %v, want context.DeadlineExceeded", err)
+				}
+			case <-time.After(pingTimeout):
+				t.Fatal("NewContext is still waiting for an answer")
 			}
 		})
 	}

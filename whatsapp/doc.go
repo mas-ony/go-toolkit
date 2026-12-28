@@ -10,7 +10,6 @@
 //		log.Warn().Err(err).Msg("notifications disabled")
 //		return nil // an unpaired device is a state, not a crash
 //	}
-//	defer svc.Disconnect()
 //
 // # Pairing is a blocking, once-per-device event
 //
@@ -31,6 +30,17 @@
 // Once paired, the credentials live in the store and survive restarts. A new
 // QR code is needed only after an explicit logout or after the linked
 // session is revoked from the phone.
+//
+// # A paired device waits for its network
+//
+// A paired device that cannot reach WhatsApp at startup is not an error. New
+// returns once the first dial has failed, which takes up to 30 seconds on a
+// network that drops packets, and whatsmeow keeps dialling in the
+// background, waiting two seconds longer after each failure. So a server
+// that is up before its internet line sends again by itself once the line
+// is there. Until then every send returns an error, and whatsmeow logs each
+// failed dial at error level. A send that meets a dial in progress waits for
+// it first; see "Contexts" below.
 //
 // # The credential store is a file, and its path is a parameter
 //
@@ -112,6 +122,11 @@
 // So a request path that needs to return passes a deadline, or hands the
 // send to a worker and returns without it.
 //
+// One wait no context ends: whatsmeow holds a lock while it dials, so a send
+// that meets a dial in progress returns only after it, up to 30 seconds on a
+// network that drops packets. Where a request must not wait that long, only
+// the worker will do.
+//
 // # What the tests hold in place
 //
 // There is no integration suite, and the reason is not that one would be
@@ -124,7 +139,9 @@
 // substituted for it, and whatsmeow's own nil guards turn every send into a
 // predictable error. That reaches the no-op paths, the normalisation, the
 // ErrInvalidPhone rejection, the error wrapping and the log lines — which is
-// to say everything this package actually decides.
+// to say everything this package decides about a send. One test drives a
+// real client instead: a made-up paired device, on a transport that refuses
+// every dial, has to be kept and to dial again.
 //
 // Those guards are not uniform. SendMessage checks for a nil client on
 // entry. Upload encrypts the whole payload first and fails with the same

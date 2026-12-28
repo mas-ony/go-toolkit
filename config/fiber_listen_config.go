@@ -170,7 +170,7 @@ func octalIntent(got uint32) (uint32, bool) {
 //     "unset" does not mean the same thing for both. GracefulContext is the
 //     one with teeth, and it IS a true no-hook nil: leave it out and Fiber
 //     never starts its shutdown goroutine, so ShutdownTimeout below is read by
-//     nothing at all. The application supplies it. PreforkLogger is NOT a
+//     nothing at all. server.Serve sets it. PreforkLogger is NOT a
 //     no-hook nil, despite sitting in the same list. Fiber's prefork path
 //     substitutes its own preforkLogger{}, which forwards to Fiber's
 //     log.Infof — so the master's "child exited, restarting" lines go out

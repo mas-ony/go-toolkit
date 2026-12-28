@@ -20,7 +20,11 @@
 # deployment; a file that does not parse is refused.
 #
 # database, notification, fiber.auth, fiber.client, fiber.hcaptcha and
-# fiber.otel may be left out.
+# fiber.otel may be left out, heading included: a "database:" with every
+# key under it commented out still counts as present, and so does any
+# variable that starts with DATABASE_, even a DATABASE_URL meant for
+# another program.
+#
 # fiber.auth.mode switches between fiber.session and fiber.jwt, and
 # notification.channels switches the channel sections: a switched-on
 # section is validated even when absent, a switched-off one is skipped even
@@ -35,7 +39,10 @@
 #   FIBER_JWT_SECRET, FIBER_CLIENT_TOKEN, FIBER_HCAPTCHA_SECRET_KEY
 #
 # Durations always carry a unit (30s, 5m, 8h): a bare number is read as
-# nanoseconds.
+# nanoseconds. Booleans are written true or false. A value that cannot be
+# read, such as 60sec or yes, loads as 0, false or empty, and so does a key
+# whose name is misspelled. config.New reports either only where that is
+# refused, so check the startup log after a change.
 
 # ------------------------------------------------------------------------------
 # app — service identity, runtime environment and bind address
@@ -102,7 +109,7 @@ app:
 
   # IANA time zone, e.g. "UTC", "Asia/Jakarta", "Europe/Berlin". Required.
   #
-  # Two independent consumers read it. Startup assigns it to time.Local,
+  # Two independent consumers read it. main assigns it to time.Local,
   # so log timestamps and every time.Time built without an offset land in
   # this zone. And the database package hands it to the driver
   # ("timezone=" on SQL Server, Loc on MySQL) as the zone DATE, DATETIME,

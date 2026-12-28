@@ -1,13 +1,14 @@
 // Package server holds the parts of a Fiber application's wiring that are
 // functions rather than configuration: the error handler every service
 // installs, the recover middleware's stack-trace handler, Deadline, the
-// time limit every request runs under, and DigestAuth and HCaptcha, the
-// digest login and the captcha check a route can require. Package config
-// builds every fiber.* section from configuration and leaves these out:
-// the two handlers close over a logger, and DigestAuth over a verifier,
-// that do not exist when configuration is read, and HCaptcha takes its
-// section once it is. FiberConfig's documentation says so for ErrorHandler,
-// and RecoverConfig.WithStackTraceHandler takes the other.
+// time limit every request runs under, DigestAuth and HCaptcha, the digest
+// login and the captcha check a route can require, and Serve, which runs
+// the application until a signal and drains it. Package config builds every
+// fiber.* section from configuration and leaves these out: the two handlers
+// close over a logger, and DigestAuth over a verifier, that do not exist
+// when configuration is read, and HCaptcha and Serve take their sections
+// once it is. FiberConfig's documentation says so for ErrorHandler, and
+// RecoverConfig.WithStackTraceHandler takes the other.
 //
 //	fiberCfg := *cfg.Fiber.Config
 //	field := cfg.Zerolog.RequestIDField()
@@ -17,6 +18,7 @@
 //		server.StackTraceHandler(log, field))))
 //	app.Use(server.Deadline(30 * time.Second))
 //	app.Post("/register", server.HCaptcha(cfg.HCaptcha), register)
+//	err := server.Serve(ctx, log, app, cfg.Addr(), cfg.Listen)
 //
 // # Why not package response
 //

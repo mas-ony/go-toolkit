@@ -372,6 +372,9 @@ func pair(
 // context its own caller passes, so handing a request context here would
 // be a category mistake rather than a tighter bound.
 //
+// A paired device that cannot reach WhatsApp yet is no error, and the
+// dialling goes on after the call; see the package documentation.
+//
 // storePath names the credential database. An empty string means
 // DefaultStorePath, so a caller that wants the default but needs the
 // context can ask for one thing without the other.
@@ -426,6 +429,13 @@ func NewContext(
 
 	if client.Store.ID != nil {
 		// Existing session — connect directly without QR.
+		//
+		// With InitialAutoReconnect, a network that is down is no error
+		// here: whatsmeow logs the failed dial and dials again in the
+		// background, as it does for a connection lost later. Without it,
+		// a server that is up before its internet line would send nothing
+		// until somebody restarted the service.
+		client.InitialAutoReconnect = true
 		if err := client.Connect(); err != nil {
 			return nil, fmt.Errorf("whatsapp: connect: %w", err)
 		}
@@ -433,7 +443,9 @@ func NewContext(
 		return nil, err
 	}
 
-	log.Info().Msg("whatsapp: client connected")
+	// Not "connected": a paired device may still be dialling. Whatsmeow
+	// logs each login by itself.
+	log.Info().Msg("whatsapp: client started")
 	retained = true
 	return &Service{client: client, log: log}, nil
 }
@@ -519,7 +531,8 @@ func New(log zerolog.Logger) (*Service, error) {
 //
 // ctx is the only way to bound how long a send may take: whatsmeow's
 // transport applies its own deadlines and this package adds none. A
-// cancelled context stops the send. It says nothing about DELIVERY — a
+// cancelled context stops the send, though not while whatsmeow is dialling;
+// see the package documentation. It says nothing about DELIVERY — a
 // message whose write reached WhatsApp before the cancellation may still
 // arrive, so a caller that retries on cancellation should expect the
 // recipient to see it twice rather than not at all.
@@ -640,13 +653,15 @@ func (s *Service) SendDocument(
 	return nil
 }
 
-// Disconnect gracefully closes the WhatsApp WebSocket connection.
-// Call this during application shutdown after all in-flight requests have
-// completed to ensure any pending message acknowledgements are flushed.
+// Disconnect closes the WhatsApp WebSocket connection and ends the
+// reconnecting, for a caller that goes on without WhatsApp. Nothing in this
+// package registers it.
 //
-// Nothing in this package registers it. A caller that wants the WebSocket
-// closed rather than dropped has to wire it into its own shutdown sequence,
-// a signal handler for instance.
+// A process about to exit is better off without it. The exit closes the
+// connection as well, while Disconnect first waits for a dial in progress,
+// up to 30 seconds on a network that drops packets, and a container runtime
+// may kill the process sooner. Nothing is lost by leaving it out: a message
+// goes out inside its send, and a send still running is cut off either way.
 //
 // It does not close the credential store; see the note in NewContext.
 func (s *Service) Disconnect() {

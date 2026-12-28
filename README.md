@@ -8,8 +8,8 @@ handling every service uses, an HTTP client, logging, and email,
 Telegram and WhatsApp notifications.
 
 Everything here, `examples/` aside, is a library. Nothing starts a server
-or reads a config file, and the only process-wide state is the handful of
-startup settings listed under [Conventions](#conventions).
+or reads a config file by itself, and the only process-wide state is the
+handful of startup settings listed under [Conventions](#conventions).
 
 ```
 go get github.com/mas-ony/go-toolkit
@@ -42,7 +42,7 @@ go get github.com/mas-ony/go-toolkit
 | `request`    | Fiber route and query parameter helpers            |
 | `response`   | The JSON envelope every handler returns            |
 | `rest`       | Fiber handlers over a `crud.ServiceOf`, any key    |
-| `server`     | Error, panic, rate-limit and deadline handlers     |
+| `server`     | Error and limit handlers, serving with a drain     |
 | `telegram`   | Sends text or documents as a Telegram bot          |
 | `whatsapp`   | Pairs a device and sends text or documents         |
 | `xlsx`       | Reads a workbook against an expected layout        |
@@ -147,10 +147,11 @@ access logger from `cfg.Zerolog.WithLogger(log)` and the recover
 middleware from `cfg.Recover.WithStackTraceHandler(h)`, with `h` from
 [`server`](#server). Skipping either is not an error: the middleware falls
 back to its own stderr writer, and the service logs in two formats.
-Fiber's `ErrorHandler`, which `server` supplies too, and Listen's
-`GracefulContext` are the application's as well, assigned on the copy it
-passes: without the first an error answers in plain text, and without the
-second `fiber.listen.shutdown_timeout` is read by nothing.
+Fiber's `ErrorHandler`, which `server` supplies too, is assigned on the
+copy the application passes; without it an error answers in plain text.
+Listen's `GracefulContext` is `server.Serve`'s to set: a service that calls
+`app.Listen` itself has to, or `fiber.listen.shutdown_timeout` is read by
+nothing.
 
 Four of them configure the middleware every request passes through —
 Zerolog, RequestID, Recover and Limiter — and assume one order, outermost
@@ -269,6 +270,8 @@ service:
 
 - `config.yaml` sets every key the sections read, leaves the credentials
   to the environment, and comments every value that is not obvious.
+- `internal/config/doc.go` says when each section is validated, and what
+  the caller does before and after `New`.
 - `internal/config/config.go` builds every section, validates the ones
   the deployment uses, and adds the checks that need two sections at
   once.
@@ -681,7 +684,8 @@ decodes into `Envelope[T]` for the type it expects, which is what
 ### server
 
 The handlers that close over the application's logger, which is why
-`config` builds every `fiber.*` section and leaves these out.
+`config` builds every `fiber.*` section and leaves these out, and the call
+that serves the application.
 
 ```go
 field := cfg.Zerolog.RequestIDField()
@@ -689,7 +693,19 @@ field := cfg.Zerolog.RequestIDField()
 fiberCfg := *cfg.Fiber.Config
 fiberCfg.ErrorHandler = server.ErrorHandler(log, field)
 app := fiber.New(fiberCfg)
+// the middleware and the routes
+
+ctx, stop := signal.NotifyContext(context.Background(),
+    syscall.SIGINT, syscall.SIGTERM)
+defer stop()
+err := server.Serve(ctx, log, app, cfg.Addr(), cfg.Listen)
 ```
+
+`Serve` returns once `ctx` has ended and the requests in flight are
+answered, so the caller can close the database next;
+`fiber.listen.shutdown_timeout` bounds that wait. It logs each step and
+returns nil after a shutdown, one whose wait ran out included. An error
+means the server stopped by itself, for a port already taken for instance.
 
 `ErrorHandler` renders every error a route returns in `response`'s
 envelope. A `*fiber.Error` keeps its status and its message, which has to
@@ -1195,7 +1211,6 @@ svc, err := whatsapp.New(log)
 if err != nil {
     return err // ErrNotPaired if the QR window closed
 }
-defer svc.Disconnect()
 
 err = svc.SendText(ctx, "628123456789", "Report is ready")
 err = svc.SendDocument(ctx, "628123456789", pdf,
@@ -1210,6 +1225,11 @@ bounds the wait and a store path, so two services started from one directory
 need not share a device. `ErrNotPaired` separates that first-run state from
 a broken store or network, so a caller can carry on with notifications off.
 
+A paired device whose network is down at startup is no error: it keeps
+dialling in the background, so notifications start by themselves once the
+line is there, and until then every send returns an error. A process about
+to exit needs no `Disconnect`, which waits for a dial in progress.
+
 While a code is on screen it is also logged at info level under `qr`, as
 a fallback for a terminal that cannot draw it. That line is the whole
 pairing credential, so pair where the log is not shared.
@@ -1218,7 +1238,8 @@ A number starts with its country code. `+`, spaces and hyphens are
 stripped, and anything else left over is `ErrInvalidPhone`; a number that
 is empty once stripped is a silent no-op, so an unfilled column needs no
 guard. The context is the only bound on a send, and worth a deadline for a
-document, whose upload is the slowest call here. Under
+document, whose upload is the slowest call here; a send that meets a dial in
+progress waits for that first, up to 30 seconds on a dead line. Under
 `notification.whatsapp.async` no request is left to end a send, so give it
 a deadline of its own, derived from `c.Context()` before the goroutine
 starts rather than from the `fiber.Ctx` the framework recycles:

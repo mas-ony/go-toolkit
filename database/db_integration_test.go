@@ -482,6 +482,11 @@ func TestIntegrationUnreachableHostFailsWithinPingTimeout(t *testing.T) {
 				t.Errorf("a deadline was reported as %q, want the "+
 					"unreachable-host message", err)
 			}
+			// Both drivers watch the context while they dial, and their
+			// own error is the one that names the address.
+			if !strings.Contains(err.Error(), cfg.Host) {
+				t.Errorf("the error does not name %s: %v", cfg.Host, err)
+			}
 		})
 	}
 }

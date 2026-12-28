@@ -36,12 +36,14 @@ import (
 
 // pingTimeout bounds the startup connectivity check in New.
 //
-// It exists for one failure mode: a host that silently DROPS packets rather
-// than refusing them — a wrong IP, a firewall with a DROP rule, a security
-// group that never got the port. Without a deadline that case costs the OS
-// TCP connect timeout, which on Linux defaults to somewhere over two minutes,
-// during which the process sits mute before dying. Whoever is watching the
-// container sees a hang, not a misconfiguration.
+// It exists for a host that silently DROPS packets rather than refusing
+// them — a wrong IP, a firewall with a DROP rule, a security group that
+// never got the port. Without a deadline that case costs the OS TCP connect
+// timeout, which on Linux defaults to somewhere over two minutes, during
+// which the process sits mute before dying. Whoever is watching the
+// container sees a hang, not a misconfiguration. A server that accepts the
+// connection and then stays silent looks the same, and has no OS timeout to
+// end it; see ping.
 //
 // A refused connection or a rejected login is unaffected: both return an error
 // immediately, so this value never delays a fast failure. That is also why a
@@ -87,9 +89,9 @@ const pingTimeout = 5 * time.Second
 //
 // It is deliberately LONGER than pingTimeout, so at startup the ping's own
 // deadline still fires first and New reports the DeadlineExceeded branch with
-// its "host unreachable or dropping packets" message. A shorter value would
-// hand back the driver's own i/o timeout instead — diagnosable, but not the
-// message this package took the trouble to write.
+// its "ping timed out" message. A shorter value would hand back the driver's
+// own i/o timeout instead — diagnosable, but not the message this package
+// took the trouble to write.
 //
 // Only ONE branch reads it. The sqlserver DSN omits "dial timeout" because
 // this value restates go-mssqldb's default, so the constant GOVERNS mysql and
@@ -666,6 +668,34 @@ func buildDSN(
 	}
 }
 
+// ping is db.PingContext, ended by ctx under a driver that is not.
+//
+// go-mssqldb dials under ctx, then reads the server's first reply with no
+// deadline at all. A SQL Server that accepts the connection and stays
+// silent, because it is paused or starved of memory, would therefore hold
+// the call for as long as it does. The goroutine ping leaves behind in that
+// case ends when the server answers or the connection breaks.
+//
+// A driver that does watch ctx returns by itself the moment ctx ends, and
+// its error says more than ctx's own, such as the address it dialled. That
+// is what the short second wait is for.
+func ping(ctx context.Context, db *sqlx.DB) error {
+	done := make(chan error, 1)
+	go func() { done <- db.PingContext(ctx) }()
+
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+	}
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(100 * time.Millisecond):
+		return ctx.Err()
+	}
+}
+
 // NewContext is New with an explicit context.
 //
 // ctx governs the startup ping and nothing else. The pool that NewContext
@@ -759,7 +789,7 @@ func NewContext(
 	defer cancel()
 
 	start := time.Now()
-	if err := db.PingContext(ctx); err != nil {
+	if err := ping(ctx, db); err != nil {
 		// Close the pool before returning so the caller never holds a
 		// reference to a broken pool. sqlx.Open only validates the DSN — it
 		// does not test the actual connection. Without this Close, the pool's
@@ -767,16 +797,17 @@ func NewContext(
 		// of the process even though no usable connection was ever
 		// established.
 		//
-		// Closing also unblocks anything still dialling: PingContext returns
-		// the moment the deadline fires, but the driver's in-flight dial is a
-		// separate goroutine that would otherwise run to its own timeout.
+		// Closing also settles a login ping has given up on: should the
+		// server answer after all, database/sql finds the pool closed and
+		// closes that connection too.
 		_ = db.Close()
 
 		// Separate the two failures in the message, because they point at
 		// completely different things to go and check. A deadline means the
-		// host never answered — wrong address, or a firewall dropping rather
-		// than refusing. Anything else means the server DID answer and said
-		// no: bad credentials, unknown database, TLS refused, certificate not
+		// server never answered — wrong address, a firewall dropping rather
+		// than refusing, or a server that accepts and then says nothing.
+		// Anything else means the server DID answer and said no: bad
+		// credentials, unknown database, TLS refused, certificate not
 		// trusted. Without this split both arrive as "ping failed" and the
 		// first hour goes to working out which one it was.
 		//
@@ -798,8 +829,8 @@ func NewContext(
 		// happen.
 		if errors.Is(err, context.DeadlineExceeded) {
 			return nil, fmt.Errorf(
-				"ping timed out after %s (host unreachable or dropping "+
-					"packets): %w",
+				"ping timed out after %s (host unreachable, dropping "+
+					"packets or not answering): %w",
 				time.Since(start).Round(100*time.Millisecond),
 				err)
 		}

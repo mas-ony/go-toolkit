@@ -23,6 +23,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -614,6 +615,28 @@ func TestAbsentIDHeaderIsReportedOnce(t *testing.T) {
 	wantErr(t, err, "fiber.requestid.header is required")
 	if strings.Contains(err.Error(), "fiber.requestid.header must be") {
 		t.Errorf("the absent header is reported twice:\n%v", err)
+	}
+}
+
+// TestEverySectionIsListed holds New and sectionList to every section
+// field of Config, because the compiler notices neither omission: a field
+// New leaves nil panics where it is first read, and a section missing from
+// sectionList is neither validated nor logged.
+func TestEverySectionIsListed(t *testing.T) {
+	c := mustLoad(t, base, nil)
+	listed := map[any]bool{}
+	for _, s := range c.sectionList() {
+		listed[s.Value] = true
+	}
+	section := reflect.TypeFor[config.SectionConfig]()
+	for f, v := range reflect.ValueOf(*c).Fields() {
+		if !f.Type.Implements(section) {
+			continue
+		}
+		if v.IsNil() || !listed[v.Interface()] {
+			t.Errorf("Config.%s is left nil by New or missing "+
+				"from sectionList", f.Name)
+		}
 	}
 }
 
