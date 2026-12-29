@@ -376,6 +376,21 @@ there, and two zones that disagree shift every timestamp by the
 difference. `NewContext` is `New` with a context that can end the
 startup ping early.
 
+`Ping` asks the server again later, for a readiness check. It ends with
+its context even when SQL Server accepts the connection and then stays
+silent, where `db.PingContext` waits for as long as the server does. It
+sets no deadline of its own, so give the context one:
+
+```go
+app.Get("/readyz", healthcheck.New(healthcheck.Config{
+    Probe: func(c fiber.Ctx) bool {
+        ctx, cancel := context.WithTimeout(c.Context(), 3*time.Second)
+        defer cancel()
+        return database.Ping(ctx, db) == nil
+    },
+}))
+```
+
 `SetDialect` and `Configure` are process-wide and belong at startup,
 before the first repository is constructed. Until `SetDialect` runs,
 every helper that needs the grammar panics rather than guess an engine.
@@ -714,8 +729,9 @@ envelope. A `*fiber.Error` keeps its status and its message, which has to
 be safe to show; anything else is logged in full and answered 500 with
 `internal server error`, so a driver's text never reaches a client. A
 body over `fiber.body_limit` is logged as well: fasthttp refuses it
-before routing, so the access log reads 200, and this line is the only
-record of the 413.
+before routing, so the access log gives the 413 without an error, or
+reads 401 when a login check refuses the caller first, and this line is
+the only one with the reason.
 
 `StackTraceHandler` logs a recovered panic with its stack; the recover
 middleware calls it only under `fiber.recover.enable_stack_trace`.

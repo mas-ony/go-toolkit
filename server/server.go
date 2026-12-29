@@ -42,10 +42,12 @@ func requestFields(
 // there too.
 //
 // One *fiber.Error is logged here as well: a body over fiber.body_limit.
-// fasthttp rejects it before routing, so the access log line for that
-// request reads 200 with no error, and this is the only line that shows
-// the 413 the client received. Every other *fiber.Error is already on the
-// access log line.
+// fasthttp refuses it before routing, and Fiber then runs the middleware
+// alone. The access log line for that request gives the 413 without an
+// error, or reads 401 when a login check refuses the caller first, so
+// this is the only line that gives the reason for the 413 the client
+// received. A *fiber.Error that a route returns is already on the access
+// log line.
 func ErrorHandler(
 	log zerolog.Logger,
 	requestIDField string,

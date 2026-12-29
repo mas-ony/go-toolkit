@@ -6,9 +6,9 @@ package database
 // written into or is refused by name, the driver name sqlx sees picks the
 // right placeholders, the encrypt vocabulary reaches each driver translated,
 // a setting a driver's parser would reject is refused naming its key, no
-// error New can return offline carries the password, and the startup ping
-// ends with its context, whether the driver does or not. Nothing here needs
-// a server; what an engine makes of the DSN is db_integration_test.go's.
+// error New can return offline carries the password, and a ping ends with
+// its context, whether the driver does or not. Nothing here needs a server;
+// what an engine makes of the DSN is db_integration_test.go's.
 
 import (
 	"context"
@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/go-sql-driver/mysql"
+	"github.com/jmoiron/sqlx"
 	"github.com/mas-ony/go-toolkit/config"
 	"github.com/mas-ony/go-toolkit/internal/upstream"
 	"github.com/microsoft/go-mssqldb/msdsn"
@@ -956,15 +957,20 @@ func TestNewContextStopsBeforeDialingOnACancelledContext(t *testing.T) {
 	}
 }
 
-// NewContext must give up when its context does, also under a driver that
-// waits on. go-mssqldb dials under the context, then reads the server's
-// first reply with no deadline at all, so a SQL Server that accepts the
-// connection and stays silent would hold the startup for as long as it
-// does. go-sql-driver watches the context all the way.
+// NewContext and Ping must give up when their context does, also under a
+// driver that waits on. go-mssqldb dials under the context, then reads the
+// server's first reply with no deadline at all, so a SQL Server that
+// accepts the connection and stays silent would hold the startup, or a
+// readiness check, for as long as it does. go-sql-driver watches the
+// context all the way.
+//
+// Ping is asked twice, as a readiness check repeats: the second time, the
+// login the first has given up on still holds the only connection the pool
+// may open.
 //
 // Nothing accepts from the listener: the kernel completes the connection,
 // and no byte ever comes back.
-func TestNewContextGivesUpOnASilentServer(t *testing.T) {
+func TestPingGivesUpOnASilentServer(t *testing.T) {
 	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -979,22 +985,41 @@ func TestNewContextGivesUpOnASilentServer(t *testing.T) {
 			cfg.Host = "127.0.0.1"
 			cfg.Port = ln.Addr().(*net.TCPAddr).Port
 
-			ctx, cancel := context.WithTimeout(t.Context(),
-				100*time.Millisecond)
-			defer cancel()
+			name, dsn, err := buildDSN(cfg, app)
+			if err != nil {
+				t.Fatal(err)
+			}
+			db := sqlx.MustOpen(name, dsn)
+			t.Cleanup(func() { _ = db.Close() })
+			db.SetMaxOpenConns(1)
 
-			failed := make(chan error, 1)
-			go func() {
-				_, err := NewContext(ctx, cfg, app)
-				failed <- err
-			}()
-			select {
-			case err := <-failed:
-				if !errors.Is(err, context.DeadlineExceeded) {
-					t.Errorf("err = %v, want context.DeadlineExceeded", err)
+			ping := func(ctx context.Context) error { return Ping(ctx, db) }
+			for _, tc := range []struct {
+				name string
+				call func(context.Context) error
+			}{
+				{"NewContext", func(ctx context.Context) error {
+					_, err := NewContext(ctx, cfg, app)
+					return err
+				}},
+				{"Ping", ping},
+				{"Ping again", ping},
+			} {
+				ctx, cancel := context.WithTimeout(t.Context(),
+					100*time.Millisecond)
+				defer cancel()
+
+				failed := make(chan error, 1)
+				go func() { failed <- tc.call(ctx) }()
+				select {
+				case err := <-failed:
+					if !errors.Is(err, context.DeadlineExceeded) {
+						t.Errorf("%s: err = %v, want "+
+							"context.DeadlineExceeded", tc.name, err)
+					}
+				case <-time.After(pingTimeout):
+					t.Fatalf("%s is still waiting for an answer", tc.name)
 				}
-			case <-time.After(pingTimeout):
-				t.Fatal("NewContext is still waiting for an answer")
 			}
 		})
 	}

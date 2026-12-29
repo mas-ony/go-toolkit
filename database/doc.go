@@ -4,9 +4,9 @@
 // is the only package here that knows a driver name.
 //
 // Six files, four jobs. db.go builds a driver-specific DSN, opens the
-// pool and tunes it. tx.go runs a function inside a transaction, which
-// commits or rolls back by how the function ended. dialect.go,
-// read_helpers.go and namespace.go assemble query text:
+// pool, tunes it and pings it. tx.go runs a function inside a
+// transaction, which commits or rolls back by how the function ended.
+// dialect.go, read_helpers.go and namespace.go assemble query text:
 // respectively the grammar MySQL and SQL Server spell differently, the
 // clause assembly they spell the same, and namespace-qualified table names.
 // refusal.go reads a failed statement's answer: whether the table refused
@@ -314,7 +314,7 @@
 // query instead. It proves nothing about later connections either: the
 // deadline covers STARTUP, and every query afterwards is bounded by
 // whatever context its caller supplies, which for context.Background() is
-// nothing at all.
+// nothing at all. Ping asks the server again, for a readiness check.
 //
 // # Timeouts are constants here; pool sizes come from config
 //

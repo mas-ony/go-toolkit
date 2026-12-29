@@ -43,7 +43,7 @@ import (
 // which the process sits mute before dying. Whoever is watching the
 // container sees a hang, not a misconfiguration. A server that accepts the
 // connection and then stays silent looks the same, and has no OS timeout to
-// end it; see ping.
+// end it; see Ping.
 //
 // A refused connection or a rejected login is unaffected: both return an error
 // immediately, so this value never delays a fast failure. That is also why a
@@ -668,18 +668,23 @@ func buildDSN(
 	}
 }
 
-// ping is db.PingContext, ended by ctx under a driver that is not.
+// Ping asks the server for a sign of life and gives up when ctx ends. It
+// is what a readiness check calls, with a deadline of a few seconds on ctx,
+// because Ping sets none of its own.
 //
+// It is db.PingContext, ended by ctx under a driver that is not.
 // go-mssqldb dials under ctx, then reads the server's first reply with no
 // deadline at all. A SQL Server that accepts the connection and stays
 // silent, because it is paused or starved of memory, would therefore hold
-// the call for as long as it does. The goroutine ping leaves behind in that
-// case ends when the server answers or the connection breaks.
+// the call for as long as it does. The goroutine Ping leaves behind in that
+// case ends when the server answers or the connection breaks. A check that
+// repeats leaves no more of them than max_open_conns: past that number
+// database/sql waits for a free connection, and does so under ctx.
 //
 // A driver that does watch ctx returns by itself the moment ctx ends, and
 // its error says more than ctx's own, such as the address it dialled. That
 // is what the short second wait is for.
-func ping(ctx context.Context, db *sqlx.DB) error {
+func Ping(ctx context.Context, db *sqlx.DB) error {
 	done := make(chan error, 1)
 	go func() { done <- db.PingContext(ctx) }()
 
@@ -777,7 +782,7 @@ func NewContext(
 
 	applyPoolSettings(db, cfg)
 
-	// PingContext rather than Ping: see pingTimeout for what the deadline is
+	// The ping runs under a deadline: see pingTimeout for what that is
 	// defending against. The deadline is derived from the CALLER's context
 	// rather than from context.Background(), so the two bounds compose:
 	// whichever of ctx and pingTimeout ends first ends the ping, and an
@@ -789,7 +794,7 @@ func NewContext(
 	defer cancel()
 
 	start := time.Now()
-	if err := ping(ctx, db); err != nil {
+	if err := Ping(ctx, db); err != nil {
 		// Close the pool before returning so the caller never holds a
 		// reference to a broken pool. sqlx.Open only validates the DSN — it
 		// does not test the actual connection. Without this Close, the pool's
@@ -797,7 +802,7 @@ func NewContext(
 		// of the process even though no usable connection was ever
 		// established.
 		//
-		// Closing also settles a login ping has given up on: should the
+		// Closing also settles a login Ping has given up on: should the
 		// server answer after all, database/sql finds the pool closed and
 		// closes that connection too.
 		_ = db.Close()
