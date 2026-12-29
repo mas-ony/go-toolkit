@@ -92,18 +92,25 @@ func NewTable[T, O any](
 // Key reads the key of the row the route names, as Delete and CRUDOf's
 // GetByID and Put read it, and returns it, or the 400 to answer with
 // when the parameter is not one. An endpoint of a handler's own that
-// addresses one row reads its key here, so that it reads the parameter
-// the promoted ones read, in the same way.
+// addresses one row reads its key here, or through Guarded when it
+// writes the row, so that it reads the parameter the promoted ones read,
+// in the same way.
 func (h *TableOf[T, K, O]) Key(c fiber.Ctx) (K, error) {
 	return h.key(c)
 }
 
-// guarded reads the key of the row a write names and runs Check on it,
+// Guarded reads the key of the row a write names and runs Check on it,
 // and returns the key once the caller may write that row, or the error
 // to answer with: the key's 400 or the Guard's refusal. Delete and
-// CRUDOf's Put open with it, so both hold the Guard to one order, before
-// the row is touched and before a body is read.
-func (h *TableOf[T, K, O]) guarded(c fiber.Ctx) (K, error) {
+// CRUDOf's Put open with it, and so does a write of a handler's own, so
+// every write holds the Guard to one order, before the row is touched
+// and before a body is read:
+//
+//	id, err := h.Guarded(c)
+//	if err != nil {
+//		return err
+//	}
+func (h *TableOf[T, K, O]) Guarded(c fiber.Ctx) (K, error) {
 	var zero K
 	key, err := h.Key(c)
 	if err != nil {
@@ -116,8 +123,8 @@ func (h *TableOf[T, K, O]) guarded(c fiber.Ctx) (K, error) {
 }
 
 // Check runs the Guard, when there is one, on the row key names, and
-// returns what it returns. Delete and CRUDOf's Put call it through
-// guarded, and a write a handler serves itself calls it directly.
+// returns what it returns. Guarded calls it with the key its route names;
+// a write whose row the route does not name calls it directly.
 func (h *TableOf[T, K, O]) Check(c fiber.Ctx, key K) error {
 	if h.Guard == nil {
 		return nil
@@ -146,7 +153,7 @@ func (h *TableOf[T, K, O]) Delete(c fiber.Ctx) error {
 	if h.remove == nil {
 		return fiber.ErrMethodNotAllowed
 	}
-	key, err := h.guarded(c)
+	key, err := h.Guarded(c)
 	if err != nil {
 		return err
 	}

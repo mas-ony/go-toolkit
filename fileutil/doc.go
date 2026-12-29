@@ -16,9 +16,11 @@
 //
 // A record may hold one file or many; the layout is the same either way.
 // Write overwrites a same-named file in place, which is what a single-file
-// record wants. Records that accumulate files and must not clobber an
-// earlier upload use CopyUnique, or de-duplicate the name before calling
-// Write.
+// record wants. In a Fiber handler, Base.SendFile of package rest sends
+// such a file, since c.SendFile alone can go on sending the one before it.
+// Records that accumulate files and must not clobber an earlier upload use
+// WriteUnique, which stores a second scan.pdf as "scan (2).pdf" and
+// returns that name.
 //
 // Upload DIRECTORIES are deliberately not defined here. They name a
 // specific caller's document types and arrive as the uploadDir argument.
@@ -49,14 +51,16 @@
 // The division is deliberate and easy to get backwards. Write stores
 // whatever name and however many bytes it is handed; NameTooLong and
 // TooLarge are the CALLER's checks, made at the edge where a rejection can
-// still be a 400 rather than a half-finished upload.
+// still be a 400 rather than a half-finished upload. In a Fiber handler,
+// Base.ReadFile of package rest makes them, and the one on the extension.
 //
 //	caller, at the edge   HasAllowedExt, NameTooLong, TooLarge
 //	Write                 SafeName, and nothing else
-//	CopyUnique            SafeName, and the name cap on names it INVENTS
+//	WriteUnique           SafeName, and the name cap on names it INVENTS
+//	CopyUnique            as WriteUnique, which stores the copy
 //	DetectContentType     what the bytes actually are
 //
-// CopyUnique is the one exception, and only because it is the one place
+// WriteUnique is the one exception, and only because it is the one place
 // that manufactures a name rather than sanitising one it was given: a
 // " (2)" suffix can push a name that fit over the cap, and the caller
 // persists what comes back.
@@ -165,10 +169,10 @@
 //
 // The unit suite covers the name sanitisation table, the content-type
 // decision including both exceptions and both ways to defeat them, the
-// limits and their labels, the atomic-reservation loop in CopyUnique, and
-// the permission behaviour under a hostile umask — which needs
-// syscall.Umask, so that file carries a unix build constraint and the unit
-// suite runs on Unix only.
+// limits and their labels, the atomic-reservation loop in WriteUnique and
+// the reservation a failed write gives back, and the permission behaviour
+// under a hostile umask — which needs syscall.Umask, so that file carries
+// a unix build constraint and the unit suite runs on Unix only.
 //
 // fileutil_integration_test.go covers what a unit test cannot promise,
 // because it depends on the filesystem, the process identity, or on timing

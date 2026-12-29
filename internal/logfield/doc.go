@@ -6,10 +6,10 @@
 // error or a panic that escapes a route; the value and the stack on a
 // line about a recovered panic, which server writes for a route and
 // notify for a notification; the entity on a line about the rows of one
-// table, which crud writes for each row a service writes and notify for
-// the panic of a notification about one; and the recipient, the file and
-// the message id on a line about a delivered notification, which email,
-// telegram and whatsapp write for each message they send.
+// table, which crud writes for each row or batch a service writes and
+// notify for the panic of a notification about one; and the recipient,
+// the file and the message id on a line about a delivered notification,
+// which email, telegram and whatsapp write for each message they send.
 //
 // Each field is written in one place so the lines read alike wherever
 // they come from: a search for the lines of one path, for every

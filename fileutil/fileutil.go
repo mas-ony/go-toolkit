@@ -29,10 +29,10 @@ const plainText = "text/plain; charset=utf-8"
 // exception on DetectContentType for what admitting it would undo.
 const zipType = "application/zip"
 
-// maxCopySuffix bounds the search for a free name in CopyUnique. A directory
-// holding ten thousand copies of one document is a runaway loop somewhere
-// else, and failing with a message beats spinning inside a syscall.
-const maxCopySuffix = 10000
+// maxNameSuffix bounds the search for a free name in WriteUnique. A directory
+// holding ten thousand files of one name is a runaway loop somewhere else,
+// and failing with a message beats spinning inside a syscall.
+const maxNameSuffix = 10000
 
 // The zip-backed office media types, named rather than written inline because
 // containerSniffs has to key on exactly these values and a second copy of a
@@ -267,7 +267,7 @@ func deriveAllowed(types map[string]string) map[string]struct{} {
 // returning the name it managed to claim.
 //
 // The suffix is inserted before the extension rather than appended after it,
-// so a copied ".docx" stays a ".docx". filepath.Ext returns a suffix of the
+// so a second ".docx" stays a ".docx". filepath.Ext returns a suffix of the
 // name (or ""), so the slice below is always in range.
 //
 // Each candidate goes back through SafeName, and that is load-bearing. Write
@@ -285,13 +285,13 @@ func deriveAllowed(types map[string]string) map[string]struct{} {
 // than sanitising one it was given, so it is the one place where a name that
 // fits MaxNameLen can turn into one that does not: " (2)" is four more bytes
 // and " (1000)" is seven, so a desired name sitting on the cap crosses it on
-// the second copy. CopyUnique's contract is that the caller persists the
+// the second file. WriteUnique's contract is that the caller persists the
 // returned name, so an unchecked overflow here lands as a driver truncation
 // error AFTER the bytes are on disk, precisely the outcome MaxNameLen exists
 // to prevent.
 //
 // The check is therefore on the CANDIDATE and not on the desired name, and it
-// makes CopyUnique stricter than Write, which stores whatever it is handed
+// makes WriteUnique stricter than Write, which stores whatever it is handed
 // and leaves the cap to the caller. That asymmetry is deliberate: Write's
 // name came from a client the handler has already checked, and this one came
 // from here.
@@ -299,13 +299,13 @@ func deriveAllowed(types map[string]string) map[string]struct{} {
 // The name is refused rather than shortened to make room. Shortening produces
 // a name the caller did not ask for and cannot predict, for a case that only
 // arises when the desired name was already within a few bytes of the limit:
-// four for the second copy, eight for the last one maxCopySuffix allows.
+// four for the second file, eight for the last one maxNameSuffix allows.
 func reserveUnique(dir, desired string) (string, error) {
 	name := SafeName(desired)
 	ext := filepath.Ext(name)
 	base := name[:len(name)-len(ext)]
 
-	for n := 1; n <= maxCopySuffix; n++ {
+	for n := 1; n <= maxNameSuffix; n++ {
 		candidate := name
 		if n > 1 {
 			candidate = SafeName(fmt.Sprintf("%s (%d)%s", base, n, ext))
@@ -340,7 +340,7 @@ func reserveUnique(dir, desired string) (string, error) {
 		"reserving a name for %q in %q: %d variants already exist",
 		name,
 		dir,
-		maxCopySuffix)
+		maxNameSuffix)
 }
 
 // removable reports whether name names a file this package is willing to
@@ -430,7 +430,7 @@ func mkdirAll(dir string, perm os.FileMode) error {
 }
 
 // recordDir creates the directory holding one record's files when it is
-// missing, and returns it. Write and CopyUnique both store into it.
+// missing, and returns it. Write and WriteUnique both store into it.
 //
 // The directory is chmod'ed even when mkdirAll found it already present.
 // mkdirAll leaves existing directories alone because most of them are the
@@ -861,11 +861,10 @@ func Stat(uploadDir string, id int, name string) (os.FileInfo, error) {
 // subdirectory has to be provisioned ahead of time.
 //
 // Overwrite behaviour: writing over an existing file of the same name is the
-// intended outcome for a record that holds a single file, and the caller's
-// problem for a record that holds many. Write does NOT invent unique names;
-// CopyUnique does. Replacing a file under a DIFFERENT name leaves the old one
-// behind, which is why a caller should call Remove for the previous name
-// after a successful write.
+// intended outcome for a record that holds a single file. A record that holds
+// many calls WriteUnique, since Write does NOT invent unique names. Replacing
+// a file under a DIFFERENT name leaves the old one behind, which is why a
+// caller should call Remove for the previous name after a successful write.
 //
 // NEITHER limit is enforced here. Write stores whatever name and however many
 // bytes it is handed; NameTooLong and TooLarge are the caller's checks, made
@@ -976,20 +975,89 @@ func Write(
 	return safe, nil
 }
 
+// WriteUnique stores data under one record as Write does, but never over an
+// existing file: it chooses a filename that does not collide with anything
+// already on disk, and returns that name. The caller must persist it.
+//
+// It is the Write of a record that holds many files. Two uploads that both
+// arrive as "scan.pdf" stay two files, where Write would keep the bytes of
+// the second alone, under both rows.
+//
+// desiredName is the preferred name; when it is taken, a numeric suffix is
+// inserted before the extension ("scan.pdf", "scan (2).pdf", "scan (3).pdf")
+// until a free name is found. The extension is preserved deliberately: a
+// consumer that reads a file's format off its extension is handed a name it
+// refuses to open if the suffix lands after it.
+//
+// # The name is claimed atomically
+//
+// The loop CREATES each candidate with O_CREATE|O_EXCL, which fails if the
+// name exists and therefore either claims it or moves on: one syscall, no
+// window. A stat-then-write would leave a gap in which a concurrent upload
+// under the same record claims the name and the loser's bytes overwrite the
+// winner's. Write then renames its temp file over the reservation.
+//
+// A failure after the reservation removes it, so a call that RETURNS an error
+// does not leave an empty file squatting on a name. A crash between the two
+// does: the reservation is a real zero-byte file, nothing sweeps it, and the
+// name it holds is taken until an operator deletes it. The next upload of
+// that name steps to the following suffix rather than failing, so the cost
+// is a gap in the numbering, not a stuck upload.
+//
+// # It can fail on the name cap where Write would not
+//
+// The suffix costs four bytes at " (2)" and grows with the digit count, so a
+// desired name within four of MaxNameLen fits for the first file and not for
+// the second. That is refused here rather than returned, because the caller
+// persists this name and the alternative is a driver truncation error after
+// the bytes are on disk. See reserveUnique for why the check is on the
+// suffixed candidate.
+func WriteUnique(
+	uploadDir string,
+	id int,
+	desiredName string,
+	data []byte,
+) (string, error) {
+	// The record directory is prepared here as well as by the Write below,
+	// because reserveUnique creates the reservation in it first.
+	dir, err := recordDir(uploadDir, id)
+	if err != nil {
+		return "", err
+	}
+
+	name, err := reserveUnique(dir, desiredName)
+	if errors.Is(err, fs.ErrNotExist) {
+		// A Remove took the emptied directory away meanwhile, as it can
+		// under Write.
+		if _, err = recordDir(uploadDir, id); err == nil {
+			name, err = reserveUnique(dir, desiredName)
+		}
+	}
+	if err != nil {
+		return "", err
+	}
+
+	// Write renames its temporary over the reservation and returns the name
+	// it published. That name is what comes back, rather than the reserved
+	// one: reserveUnique normalises each candidate so the two agree, and
+	// returning Write's answer makes the agreement a fact the caller can rely
+	// on instead of a property two functions have to keep in step.
+	stored, err := Write(uploadDir, id, name, data)
+	if err != nil {
+		_ = os.Remove(Path(uploadDir, id, name))
+		return "", err
+	}
+	return stored, nil
+}
+
 // CopyUnique copies an existing stored file to a NEW file under the same
-// record, choosing a filename that does not collide with anything already on
-// disk, and returns the stored filename and the number of bytes copied.
+// record and returns the stored filename and the number of bytes copied.
 //
 // srcName is the existing stored filename. desiredName is the preferred name
-// for the copy; when it is taken, a numeric suffix is inserted before the
-// extension ("report.docx", "report (2).docx", "report (3).docx") until a
-// free name is found. The extension is preserved deliberately: a consumer
-// that reads a file's format off its extension is handed a name it refuses to
-// open if the suffix lands after it.
-//
-// Unlike Write, which overwrites a same-named file in place, this never
-// overwrites, so the source file's bytes are always preserved. The caller
-// must persist the returned name and size.
+// for the copy, which WriteUnique stores: it inserts a suffix when the name
+// is taken, refuses one over MaxNameLen, and never overwrites, so the source
+// file's bytes are always preserved. The caller must persist the returned
+// name and size.
 //
 // The source is read whole into memory rather than streamed, and MaxFileBytes
 // is not consulted: whatever is stored under srcName is copied, including a
@@ -1003,30 +1071,6 @@ func Write(
 // deleting the wrong file is unrecoverable and copying it is not, but a
 // caller reading a nullable name column should still reject nil before
 // calling rather than rely on the read failing.
-//
-// # The name is claimed atomically
-//
-// The loop CREATES each candidate with O_CREATE|O_EXCL, which fails if the
-// name exists and therefore either claims it or moves on: one syscall, no
-// window. A stat-then-write would leave a gap in which a concurrent copy
-// under the same record claims the name and the loser's bytes overwrite the
-// winner's. Write then renames its temp file over the reservation.
-//
-// A failure after the reservation removes it, so a copy that RETURNS an error
-// does not leave an empty file squatting on a name. A crash between the two
-// does: the reservation is a real zero-byte file, nothing sweeps it, and the
-// name it holds is taken until an operator deletes it. The next copy under
-// that record steps to the following suffix rather than failing, so the cost
-// is a gap in the numbering, not a stuck upload.
-//
-// # It can fail on the name cap where Write would not
-//
-// The suffix costs four bytes at " (2)" and grows with the digit count, so a
-// desired name within four of MaxNameLen fits on the first copy and not on
-// the second. That is refused here rather than returned, because the caller
-// persists this name and the alternative is a driver truncation error after
-// the bytes are on disk. See reserveUnique for why the check is on the
-// suffixed candidate.
 func CopyUnique(
 	uploadDir string,
 	id int,
@@ -1037,27 +1081,8 @@ func CopyUnique(
 	if err != nil {
 		return "", 0, fmt.Errorf("reading source file %q: %w", src, err)
 	}
-
-	// The record directory is prepared here as well as by the Write below,
-	// because reserveUnique creates the reservation in it first.
-	dir, err := recordDir(uploadDir, id)
+	stored, err := WriteUnique(uploadDir, id, desiredName, data)
 	if err != nil {
-		return "", 0, err
-	}
-
-	name, err := reserveUnique(dir, desiredName)
-	if err != nil {
-		return "", 0, err
-	}
-
-	// Write renames its temporary over the reservation and returns the name
-	// it published. That name is what comes back, rather than the reserved
-	// one: reserveUnique normalises each candidate so the two agree, and
-	// returning Write's answer makes the agreement a fact the caller can rely
-	// on instead of a property two functions have to keep in step.
-	stored, err := Write(uploadDir, id, name, data)
-	if err != nil {
-		_ = os.Remove(Path(uploadDir, id, name))
 		return "", 0, err
 	}
 	return stored, len(data), nil

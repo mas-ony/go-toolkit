@@ -5,8 +5,9 @@ package rest
 // X-User header names, and an app serving that CRUD under /r, and a read
 // by name through Fetch under /n; and a cardService keyed by a code, and
 // an app serving a CRUDOf over it under /c beside a Table that only
-// reads under /l. Both apps have server.ErrorHandler installed, so every
-// status and message a test asserts is what a client receives.
+// reads under /l. Both start as a bareApp, which has server.ErrorHandler
+// installed, so every status and message a test asserts is what a client
+// receives.
 
 import (
 	"bytes"
@@ -16,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strconv"
@@ -110,8 +112,19 @@ var (
 	_ crud.ServiceOf[card, string, rowOption] = (*cardService)(nil)
 )
 
+// reply sends req to app and decodes the envelope it gets back.
+func reply(t *testing.T, app *fiber.App, req *http.Request) result {
+	t.Helper()
+	status, raw := fibertest.Send(t, app, req)
+	res := result{status: status, raw: string(raw)}
+	if err := json.Unmarshal(raw, &res); err != nil {
+		t.Fatalf("%s %s: %v: %s", req.Method, req.URL, err, raw)
+	}
+	return res
+}
+
 // send sends one request to app as the user named, "" for none, with
-// body as written, and decodes the envelope it gets back.
+// body as written, and returns its reply.
 func send(
 	t *testing.T,
 	app *fiber.App,
@@ -129,12 +142,7 @@ func send(
 	if user != "" {
 		req.Header.Set("X-User", user)
 	}
-	status, raw := fibertest.Send(t, app, req)
-	res := result{status: status, raw: string(raw)}
-	if err := json.Unmarshal(raw, &res); err != nil {
-		t.Fatalf("%s %s: %v: %s", method, path, err, raw)
-	}
-	return res
+	return reply(t, app, req)
 }
 
 // expect fails t unless res carries status and msg.
@@ -188,14 +196,19 @@ func newHandler(
 	return NewCRUD(b, svc, filter, decode)
 }
 
-// newApp returns an app that renders errors with server.ErrorHandler and
-// serves h under /r, with POST /r/batch over svc, and GET /n/:name, a
-// row read by its name through Fetch, as a table keyed by a natural key
-// reads one.
-func newApp(h *CRUD[row, *row, rowOption], svc *fakeService) *fiber.App {
-	app := fiber.New(fiber.Config{
+// bareApp returns an app without a route that renders errors with
+// server.ErrorHandler.
+func bareApp() *fiber.App {
+	return fiber.New(fiber.Config{
 		ErrorHandler: server.ErrorHandler(zerolog.Nop(), "request_id"),
 	})
+}
+
+// newApp returns a bareApp that serves h under /r, with POST /r/batch
+// over svc, and GET /n/:name, a row read by its name through Fetch, as a
+// table keyed by a natural key reads one.
+func newApp(h *CRUD[row, *row, rowOption], svc *fakeService) *fiber.App {
+	app := bareApp()
 	app.Get("/n/:name", func(c fiber.Ctx) error {
 		r, err := Fetch(c, h.Base, c.Params("name"), svc.ReadByName)
 		if err != nil {
@@ -257,9 +270,7 @@ func serveCard() (*cardService, *fiber.App) {
 	lookup := NewTable(NewBase(zerolog.Nop(), "row", "row"), rows.Read,
 		nil, filter)
 
-	app := fiber.New(fiber.Config{
-		ErrorHandler: server.ErrorHandler(zerolog.Nop(), "request_id"),
-	})
+	app := bareApp()
 	app.Post("/c", h.Post)
 	app.Get("/c", h.Get)
 	app.Get("/c/:code", h.GetByID)

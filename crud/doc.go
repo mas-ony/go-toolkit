@@ -19,8 +19,9 @@
 // batch.go are the service layer: BaseServiceOf, which implements
 // ServiceOf over any RepositoryOf, BaseService, which is BaseServiceOf for
 // a key the database generates, Unpack, FirstOf and CreateEach, the three
-// steps a hand-written service method repeats, and CreateAll, which
-// inserts a batch in one transaction through any Batch.
+// steps a hand-written service method repeats, CreateAll, which inserts a
+// batch in one transaction through any Batch, and BaseBatchService, which
+// is BaseService with CreateAll behind its CreateBatch.
 //
 // # The repository shape
 //
@@ -85,8 +86,9 @@
 //
 // BaseService and BaseServiceOf log one Info line per row they write,
 // under the "entity" key: "created" and "deleted" with the key under
-// "id", whatever its type, "updated" without. They log no failure, for
-// the same reason.
+// "id", whatever its type, "updated" without. BaseBatchService logs one
+// line for a whole batch, "batch created" with the number of its rows
+// under "count". None of them logs a failure, for the same reason.
 //
 // # Missing rows
 //
@@ -193,8 +195,23 @@
 //			holidayByDate)
 //	}
 //
-// A service with more embeds *BaseService or *BaseServiceOf and adds
-// methods, or shadows the ones that differ.
+// A table whose rows can also be created together, such as the
+// recipients of one letter, does the same with BatchService and
+// NewBaseBatchService, which takes the pool its transaction runs on:
+//
+//	type RecipientService = crud.BatchService[Recipient, RecipientOption]
+//
+//	func NewRecipientService(
+//		log zerolog.Logger,
+//		db *sqlx.DB,
+//		repo RecipientRepository,
+//	) RecipientService {
+//		return crud.NewBaseBatchService[Recipient]("recipient", log, db,
+//			repo, recipientByID)
+//	}
+//
+// A service with more embeds *BaseService, *BaseBatchService or
+// *BaseServiceOf and adds methods, or shadows the ones that differ.
 //
 // # What the tests hold in place
 //

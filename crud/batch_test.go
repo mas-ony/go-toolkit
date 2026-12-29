@@ -1,15 +1,18 @@
 package crud
 
 // Tests for batch.go, against the fake driver of repo_test.go, which
-// counts how the transactions begun on it end.
+// counts how the transactions begun on it end: CreateAll over a repository
+// with no more than it needs, and BaseBatchService over itemRepo.
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"testing"
 
 	"github.com/jmoiron/sqlx"
 	"github.com/mas-ony/go-toolkit/internal/testutil/sqltest"
+	"github.com/rs/zerolog"
 )
 
 // entry is a row of a table with a generated key, which takes the key
@@ -134,4 +137,50 @@ func TestCreateAllEmpty(t *testing.T) {
 		t.Errorf("commits = %d, want 1", commits)
 	}
 	wantStatements(t, f)
+}
+
+// A batch goes through one transaction, gets its generated keys and logs
+// one line with the number of its rows. One that fails is rolled back,
+// logs nothing and returns the insert's error with no rows.
+func TestBaseBatchServiceCreateBatch(t *testing.T) {
+	ctx := context.Background()
+	f := &fakeDB{lastID: 7}
+	db := f.open(t, "mysql")
+	var buf bytes.Buffer
+	var repo itemRepo = newItemRepo(db)
+	svc := NewBaseBatchService[item]("item", zerolog.New(&buf), db, repo,
+		itemByID)
+
+	// Repo has the repository's own interface, so a service that embeds
+	// this one reaches the methods BaseService's Repo does not have.
+	var _ BatchService[item, itemReadOption] = svc
+	var _ itemRepo = svc.Repo
+
+	items := []item{{Code: new("a")}, {Code: new("b")}}
+	created, err := svc.CreateBatch(ctx, items)
+	if err != nil || len(created) != 2 || created[1] != &items[1] ||
+		items[1].ID == nil || *items[1].ID != 7 {
+		t.Fatalf("CreateBatch = %+v, %v; want items with id 7",
+			created, err)
+	}
+	want := `{"level":"info","entity":"item","count":2,` +
+		`"message":"batch created"}` + "\n"
+	if buf.String() != want {
+		t.Errorf("log:\n%s\nwant:\n%s", buf.String(), want)
+	}
+
+	buf.Reset()
+	f.err = errFake
+	created, err = svc.CreateBatch(ctx, items)
+	if !errors.Is(err, errFake) || created != nil {
+		t.Errorf("failing CreateBatch = %+v, %v; want nil, errFake",
+			created, err)
+	}
+	if buf.Len() != 0 {
+		t.Errorf("a failed batch logged:\n%s", buf.String())
+	}
+	if commits, rollbacks := f.ended(); commits != 1 || rollbacks != 1 {
+		t.Errorf("commits, rollbacks = %d, %d; want 1, 1",
+			commits, rollbacks)
+	}
 }

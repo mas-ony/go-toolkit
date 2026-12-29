@@ -5,10 +5,11 @@ package fileutil
 // Tests for fileutil.go, all against t.TempDir(): the name sanitisation
 // table and its idempotence, the content-type decision with both of its
 // exceptions and both ways to defeat them, the limits and their labels, the
-// atomic reservation loop in CopyUnique, the fallback guard on Remove, and
-// the permissions under a hostile umask — which needs syscall.Umask, hence
-// the unix build constraint on this file. What depends on the filesystem,
-// the process identity or timing is in fileutil_integration_test.go.
+// atomic reservation loop in WriteUnique, most of it through CopyUnique, the
+// fallback guard on Remove, and the permissions under a hostile umask —
+// which needs syscall.Umask, hence the unix build constraint on this file.
+// What depends on the filesystem, the process identity or timing is in
+// fileutil_integration_test.go.
 
 import (
 	"errors"
@@ -738,6 +739,75 @@ func TestStatDoesNotReadTheFile(t *testing.T) {
 	}
 	if info.Size() != size {
 		t.Errorf("size: got %d, want %d", info.Size(), size)
+	}
+}
+
+// TestWriteUniqueKeepsEveryUpload is the difference from Write, for a record
+// that holds many files: a second upload of a name gets a name of its own,
+// and no upload costs an earlier one its bytes. Two spellings SafeName folds
+// onto one name collide like equal ones.
+func TestWriteUniqueKeepsEveryUpload(t *testing.T) {
+	t.Parallel()
+
+	uploadDir := t.TempDir()
+	uploads := []struct{ name, data, want string }{
+		{"scan.pdf", "first", "scan.pdf"},
+		{"scan.pdf", "second", "scan (2).pdf"},
+		{`C:\fakepath\scan.pdf`, "third", "scan (3).pdf"},
+		{"other.pdf", "fourth", "other.pdf"},
+	}
+	for _, u := range uploads {
+		got, err := WriteUnique(uploadDir, testID, u.name, []byte(u.data))
+		if err != nil {
+			t.Fatalf("WriteUnique(%q): %v", u.name, err)
+		}
+		if got != u.want {
+			t.Fatalf("WriteUnique(%q) = %q, want %q", u.name, got, u.want)
+		}
+	}
+	for _, u := range uploads {
+		got, err := os.ReadFile(Path(uploadDir, testID, u.want))
+		if err != nil || string(got) != u.data {
+			t.Errorf("%q holds %q, %v; want %q", u.want, got, err, u.data)
+		}
+	}
+	// One file per upload: no reservation and no temporary file is left.
+	if got := listDir(t, Dir(uploadDir, testID)); len(got) != len(uploads) {
+		t.Errorf("directory holds %v, want one file per upload", got)
+	}
+}
+
+// TestWriteUniqueFreesTheNameOnFailure covers a write that fails once the
+// name is reserved, as every upload does on a full disk. The reservation has
+// to go: each failed try would otherwise leave an empty file, and push the
+// next one to the following suffix.
+//
+// The limit on file sizes stands in for the full disk. The runtime ignores
+// the signal that comes with it, so the write returns EFBIG.
+//
+// Not parallel: the limit holds for the whole process.
+func TestWriteUniqueFreesTheNameOnFailure(t *testing.T) {
+	uploadDir := t.TempDir()
+
+	var old syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &old); err != nil {
+		t.Fatalf("reading the limit: %v", err)
+	}
+	low := old
+	low.Cur = 4
+	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &low); err != nil {
+		t.Skipf("cannot lower the file size limit here: %v", err)
+	}
+	name, err := WriteUnique(uploadDir, testID, "scan.pdf", pdfBytes)
+	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &old); err != nil {
+		t.Fatalf("restoring the limit: %v", err)
+	}
+
+	if !errors.Is(err, syscall.EFBIG) || name != "" {
+		t.Errorf("WriteUnique = %q, %v; want no name and EFBIG", name, err)
+	}
+	if got := listDir(t, Dir(uploadDir, testID)); len(got) != 0 {
+		t.Errorf("a failed write left %v behind", got)
 	}
 }
 

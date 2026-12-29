@@ -46,9 +46,9 @@ func Panic(e *zerolog.Event, recovered any, stack []byte) *zerolog.Event {
 
 // Entity adds entity, the name a service gives the rows of one table, to
 // e under the key every line about those rows carries it under, and
-// returns e. crud writes it on the line a service logs for each row it
-// writes, and notify on the panic of a notification about one, so a
-// search for one table's rows finds both.
+// returns e. crud writes it on the line a service logs for each row or
+// batch it writes, and notify on the panic of a notification about one,
+// so a search for one table's rows finds both.
 func Entity(e *zerolog.Event, entity string) *zerolog.Event {
 	return e.Str("entity", entity)
 }

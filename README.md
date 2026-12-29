@@ -545,7 +545,9 @@ table. A `TableSpec` describes the table, `BaseRepo` derives its
 `BaseService` implements the `Service` contract over any repository
 whose key the database generates. `BaseServiceOf` implements
 `ServiceOf`, the same contract for a key of any type, such as a date or
-a code the row carries.
+a code the row carries. `BaseBatchService` implements `BatchService`,
+which is `Service` with `CreateBatch`: it inserts many rows in one
+transaction, all of them or none.
 
 ```go
 var unitSpec = crud.TableSpec[Unit, int]{
@@ -794,9 +796,34 @@ whose message names what failed while the cause is logged here, once.
 `Fetch` reads one row for an endpoint of a handler's own, by an id or by
 a key of any other type, and refuses a missing one as GET `/:id` does.
 `Guard`, which `RequireOwner` builds for a key of any type, runs before
-PUT and DELETE touch the row, and before PUT reads its body. `BatchRows`
-and `CreateBatch` serve a `POST /batch` whose rows share one parent, at
-most `MaxBatchItems` of them, 500 unless a service sets another.
+PUT and DELETE touch the row, and before PUT reads its body. A write of
+a handler's own opens with `Guarded`, which returns the route's key once
+the `Guard` has admitted the caller. `BatchRows` and `CreateBatch` serve
+a `POST /batch` over a `crud.BatchService`, whose rows share one parent,
+at most `MaxBatchItems` of them, 500 unless a service sets another.
+
+`ReadFile` reads an uploaded file, and answers 400, 413 or 415 for one
+that `fileutil`'s limits or its list of types keep out:
+
+```go
+part, err := c.FormFile("scan")
+if err != nil {
+    return rest.BadRequest("scan is required")
+}
+name, data, err := h.ReadFile(c, part)
+if err != nil {
+    return err
+}
+stored, err := fileutil.Write(uploadDir, id, name, data)
+```
+
+`SendFile` sends a stored file in the version that is on disk. With
+`c.SendFile` alone, a file that was replaced or deleted can still go out
+for some seconds, and a browser may show its own copy for days:
+
+```go
+return h.SendFile(c, fileutil.Path(uploadDir, id, name))
+```
 
 ### httpclient
 
@@ -1114,10 +1141,17 @@ stored, err := fileutil.Write(uploadDir, invoiceID, name, data)
 ```
 
 `Write` enforces neither limit: the checks belong at the edge, where a
-rejection can still be a 4xx rather than a half-finished upload. Writes
+rejection can still be a 4xx rather than a half-finished upload. In a
+Fiber handler, `ReadFile` of [`rest`](#rest) makes all of them. Writes
 go through a temp file and a rename, so a concurrent reader sees the
 complete old file or the complete new one and never a truncated prefix.
-`CopyUnique` finds a free name rather than overwriting.
+
+`Write` replaces a file of the same name, which is right for a record
+that holds one file; `SendFile` of [`rest`](#rest) sends the new one
+from then on. A record that holds many uses `WriteUnique`, which
+never overwrites: it stores a second `scan.pdf` as `scan (2).pdf`, and
+the name it returns is the one to save. `CopyUnique` copies a stored
+file under a free name in the same way.
 
 Extensions are allowlisted — PDF and the common image types by default;
 `RegisterExts(OfficeExts)` adds the office formats and `RegisterExt` any

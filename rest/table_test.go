@@ -1,17 +1,20 @@
 package rest
 
-// Tests for table.go: GET on the collection and DELETE /:id, and the
-// DELETE of a table that only reads, over the fixture of base_test.go.
+// Tests for table.go: GET on the collection and DELETE /:id, the DELETE
+// of a table that only reads, and Guarded in a write of a handler's own,
+// over the fixture of base_test.go.
 
 import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/go-sql-driver/mysql"
 	"github.com/gofiber/fiber/v3"
+	"github.com/rs/zerolog"
 )
 
 // GET answers one page, read with the option filter builds around the
@@ -67,5 +70,45 @@ func TestATableThatOnlyReads(t *testing.T) {
 	if res.status != 405 || res.Success ||
 		res.Message != fiber.ErrMethodNotAllowed.Message {
 		t.Errorf("DELETE /l/7: %d %s", res.status, res.raw)
+	}
+}
+
+// Guarded hands a write of a handler's own the key its route names, once
+// the Guard, when there is one, admits the caller to that row. A key that
+// is not one answers 400 before the Guard is asked.
+func TestGuarded(t *testing.T) {
+	svc := &fakeService{}
+	h := newHandler(zerolog.Nop(), svc)
+	app := newApp(h, svc)
+	app.Post("/r/:id/copy", func(c fiber.Ctx) error {
+		id, err := h.Guarded(c)
+		if err != nil {
+			return err
+		}
+		return OK(c, id)
+	})
+	copied := func(id string) result {
+		return send(t, app, "4", "POST", "/r/"+id+"/copy", "")
+	}
+
+	expect(t, copied("8"), 200, "ok")
+
+	var asked []int
+	h.Guard = func(_ fiber.Ctx, id int) error {
+		asked = append(asked, id)
+		if id != 7 {
+			return fiber.NewError(fiber.StatusForbidden, "forbidden")
+		}
+		return nil
+	}
+	res := copied("7")
+	expect(t, res, 200, "ok")
+	if string(res.Data) != "7" {
+		t.Errorf("Guarded returned %s, want 7", res.Data)
+	}
+	expect(t, copied("8"), 403, "forbidden")
+	expect(t, copied("x"), 400, "invalid id")
+	if !slices.Equal(asked, []int{7, 8}) {
+		t.Errorf("the Guard was asked about %v, want 7 and 8", asked)
 	}
 }

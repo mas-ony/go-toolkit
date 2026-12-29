@@ -40,7 +40,8 @@
 // promoted ones do. Fetch takes a key of any type, so an endpoint of a
 // table keyed by a date or a code reads its row as GetByID reads one by
 // id, and Key reads that key from the route as the promoted endpoints
-// read it.
+// read it. Base.Bind reads a JSON body and Base.ReadFile an uploaded
+// file, and Base.SendFile sends a stored one.
 //
 // # Errors are returned, never written
 //
@@ -58,10 +59,11 @@
 // <entity>". The error behind it is logged here, once, at error level,
 // with the request's method and path, and never sent to the client: this
 // is the HTTP layer that the crud documentation says logs a failure where
-// it answers 500. A body that does not decode, a refused caller and a
-// row the table refused are logged at warn level, the refusal with the
-// caller's id when Base.Caller is set and the row with the server's
-// message. A 404 is not logged.
+// it answers 500. A body that does not decode, a refused caller, a row
+// the table refused and a stored file SendFile cannot send are logged at
+// warn level, the refusal with the caller's id when Base.Caller is set,
+// the row with the server's message and the file with its path on disk.
+// Any other 404 is not logged, nor is a file ReadFile refuses.
 //
 // sql.ErrNoRows from a service, a write that matched no row, answers 404
 // with the handler's Missing message rather than 500, and a key the
@@ -78,10 +80,26 @@
 // TableOf.Guard, when set, runs before PUT and DELETE touch the row, and
 // before PUT decodes its body, so a caller the guard refuses learns
 // nothing from how the body would have been checked. RequireOwner builds
-// the usual guard. A handler that serves a write of its own calls Check
-// with the row's key, which applies the same rule. PUT writes the row
-// its route names whatever key the body carries, since the guard has
-// admitted the caller to that row and no other.
+// the usual guard. A write of a handler's own opens with Guarded, as PUT
+// and DELETE do, which returns the route's key once the guard has admitted
+// the caller. PUT writes the row its route names whatever key the body
+// carries, since the guard has admitted the caller to that row and no
+// other.
+//
+// # An upload is checked before it is read
+//
+// Base.ReadFile makes the checks fileutil leaves to the edge, on the name
+// the file is stored under and on its counted size, and only then reads
+// it. A name too long and an empty file answer 400, a file too large 413
+// and a type the service does not take 415. The limits and the types are
+// fileutil's, which a service sets once at startup.
+//
+// # A stored file is sent as it is on disk
+//
+// Base.SendFile sends the version on disk at each request, so a file
+// replaced under its name, as fileutil.Write replaces one, is seen at
+// once. c.SendFile alone can answer with the version before it, from a
+// file Fiber still holds open or from the browser's own copy.
 //
 // # What the tests hold in place
 //
@@ -92,7 +110,10 @@
 // the log, the 409 of a key already stored, Fetch's answers over a key
 // that is not an int, the endpoints of a table keyed by a code and the
 // 405 of a table that only reads, RequireOwner's 403 and 404 and its log
-// line, the order of guard and decode, and the envelope checks of
-// BatchRows. Each source file's tests sit in the test file named for it,
-// over the fake services and the app base_test.go declares.
+// line, the order of guard and decode, the key Guarded hands a write of a
+// handler's own, the envelope checks of BatchRows, the 400, 413 and 415
+// of ReadFile and the 500 of a file it cannot read whole, and the version
+// SendFile sends once a file was replaced, its 304 and its 404. Each
+// source file's tests sit in the test file named for it, over the fixture
+// base_test.go declares.
 package rest

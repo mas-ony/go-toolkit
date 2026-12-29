@@ -106,7 +106,7 @@ func (h *CRUDOf[T, K, O]) GetByID(c fiber.Ctx) error {
 // every updatable column, so a field the body leaves out is stored as
 // NULL.
 func (h *CRUDOf[T, K, O]) Put(c fiber.Ctx) error {
-	key, err := h.guarded(c)
+	key, err := h.Guarded(c)
 	if err != nil {
 		return err
 	}

@@ -49,8 +49,8 @@ func BatchRows[I, T any](
 }
 
 // CreateBatch creates rows through create, which inserts them in one
-// transaction, as a service over crud.CreateAll does, and answers 201
-// "created" with the rows created.
+// transaction, as the CreateBatch of a crud.BatchService does, and
+// answers 201 "created" with the rows created.
 func CreateBatch[T any](
 	c fiber.Ctx,
 	b Base,
