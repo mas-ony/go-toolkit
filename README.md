@@ -752,7 +752,9 @@ seconds, or with the request's deadline if that is sooner; one that gets no
 answer, or is refused for a wrong secret, lets nobody through and is a logged
 500. A self-hosted [Cap](https://trycap.dev) server takes hCaptcha's place when
 `fiber.hcaptcha.site_verify_url` is `https://<host>/<site key>/siteverify`;
-the page then sends the Cap widget's token in the same field.
+the page then sends the Cap widget's token in the same field. Plain `http`
+is accepted only on loopback and for a host name without a dot, such as that
+of a container in the same Docker network.
 `DigestAuth` goes on the routes it guards and lets a request through only
 with a digest login its `digest.Verifier` accepts, answering any other
 with a 401, in the envelope, carrying a fresh challenge. The request that

@@ -4,8 +4,8 @@ package config
 //
 // What the section promises: a secret key, required and never printed; a
 // site verify URL that is either empty, for hCaptcha's own, or an http(s)
-// URL without userinfo, with plain http allowed to loopback alone; and a
-// log line that names the URL checks go to.
+// URL without userinfo, with plain http allowed to loopback and to a host
+// named without a dot; and a log line that names the URL checks go to.
 
 import "testing"
 
@@ -16,8 +16,8 @@ var hcaptchaBase = map[string]any{
 }
 
 // TestHCaptchaValidate holds the section's rules, each beside the value
-// that satisfies it: the required secret, and the URL forms with the one
-// place plain http is allowed.
+// that satisfies it: the required secret, and the URL forms with the two
+// places plain http is allowed.
 func TestHCaptchaValidate(t *testing.T) {
 	t.Parallel()
 	const secret = "fiber.hcaptcha.secret_key"
@@ -32,8 +32,16 @@ func TestHCaptchaValidate(t *testing.T) {
 			map[string]any{verify: DefaultHCaptchaSiteVerifyURL}, ""},
 		{"a proxy on loopback",
 			map[string]any{verify: "http://127.0.0.1:8080/siteverify"}, ""},
+		{"a Cap server in the same Docker network",
+			map[string]any{verify: "http://cap:3000/sitekey/siteverify"}, ""},
 		{"http to a remote host",
 			map[string]any{verify: "http://captcha.example.go.id/verify"},
+			"clear text"},
+		{"http to a private address",
+			map[string]any{verify: "http://172.19.0.5:3000/siteverify"},
+			"clear text"},
+		{"http to an IPv6 address, which has no dot",
+			map[string]any{verify: "http://[2001:db8::1]:3000/siteverify"},
 			"clear text"},
 		{"no scheme",
 			map[string]any{verify: "api.hcaptcha.com/siteverify"},

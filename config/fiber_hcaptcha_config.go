@@ -44,6 +44,9 @@ type HCaptchaConfig struct {
 	// DefaultHCaptchaSiteVerifyURL; set it for a proxy in front of
 	// hCaptcha, or for a self-hosted Cap server, as
 	// https://<host>/<site key>/siteverify.
+	//
+	// http:// is accepted only for a host on loopback and for one named
+	// without a dot, such as the container of http://cap:3000.
 	SiteVerifyURL string
 }
 
@@ -107,18 +110,22 @@ func (c *HCaptchaConfig) Validate() error {
 
 	// A STATED URL is checked, an absent one is not: empty is hCaptcha's
 	// own. The secret is in the body of every check, so plain http is
-	// accepted for loopback alone, as for notification.telegram.api_url.
+	// accepted for loopback, as for notification.telegram.api_url, and
+	// besides for a name without a dot: that is a host nearby, such as a
+	// Cap server in the same Docker network, not one on the internet. An
+	// IPv6 address has no dot either, hence the colon.
 	if c.SiteVerifyURL != "" {
 		u, err := upstream.ParseBaseURL("fiber.hcaptcha.site_verify_url",
 			c.SiteVerifyURL, loggedCredential)
 		switch {
 		case err != nil:
 			errs = append(errs, err)
-		case u.Scheme == "http" && !upstream.IsLoopback(u.Hostname()):
+		case u.Scheme == "http" && !upstream.IsLoopback(u.Hostname()) &&
+			strings.ContainsAny(u.Hostname(), ".:"):
 			errs = append(errs, fmt.Errorf("fiber.hcaptcha.site_verify_url "+
 				"is http://, so the secret key, which is in the body of "+
 				"every check, would cross to %s in clear text: use https, "+
-				"or a server on loopback",
+				"or a server on loopback or named without a dot",
 				u.Hostname()))
 		}
 	}

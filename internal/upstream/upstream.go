@@ -75,7 +75,8 @@ func withoutURL(err error) error {
 //
 // Configuration validation and the send path both ask it, so a
 // configuration that validates is one the send path will not refuse on
-// this ground, and the reverse.
+// this ground, and the reverse. HCaptchaConfig.Validate alone accepts other
+// hosts besides, those named without a dot.
 func IsLoopback(host string) bool {
 	return loopbackHosts[host]
 }
